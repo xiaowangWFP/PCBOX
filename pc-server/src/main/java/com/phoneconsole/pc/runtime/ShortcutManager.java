@@ -49,15 +49,11 @@ public final class ShortcutManager {
     }
 
     public static Path resolveScriptPath(String fileName) {
-        Path direct = Path.of(fileName);
-        if (Files.exists(direct)) {
-            return direct.toAbsolutePath().normalize();
+        Path found = AppPaths.resolveExistingFile(fileName, "pc-server\\" + fileName);
+        if (found != null) {
+            return found;
         }
-        Path sub = Path.of("pc-server", fileName);
-        if (Files.exists(sub)) {
-            return sub.toAbsolutePath().normalize();
-        }
-        return direct.toAbsolutePath().normalize();
+        return Path.of(fileName).toAbsolutePath().normalize();
     }
 
     /**
@@ -245,6 +241,11 @@ public final class ShortcutManager {
 
     private static String executePowerShell(List<String> command) throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        try {
+            process.getOutputStream().close();
+        } catch (IOException ignored) {
+            // ignore
+        }
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         Thread drainer = new Thread(() -> {
             try {
@@ -261,14 +262,30 @@ public final class ShortcutManager {
         }
         drainer.join(500);
         String out = buf.toString(StandardCharsets.UTF_8).trim();
-        int jsonStart = out.lastIndexOf('{');
-        if (jsonStart > 0) {
-            out = out.substring(jsonStart);
-        }
+        out = extractJsonPayload(out);
         if (process.exitValue() != 0 && !out.startsWith("{")) {
             throw new IOException(out.isEmpty() ? "退出码 " + process.exitValue() : out);
         }
         return out;
+    }
+
+    static String extractJsonPayload(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            return trimmed;
+        }
+        String[] lines = trimmed.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].trim();
+            if (line.startsWith("{") && line.endsWith("}")) {
+                return line;
+            }
+        }
+        int firstBrace = trimmed.indexOf('{');
+        return firstBrace >= 0 ? trimmed.substring(firstBrace) : trimmed;
     }
 
     private static Map<String, Object> emptyStatus(String msg) {

@@ -33,7 +33,10 @@
                 android:id="@+id/tvCameraStatus"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="预览待机"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -42,8 +45,10 @@
                 android:id="@+id/tvCameraMeta"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
                 android:fontFamily="monospace"
                 android:maxLines="1"
+                android:maxWidth="185dp"
                 android:text="1280×720 · 30fps"
                 android:textSize="11.5sp" />
         </LinearLayout>

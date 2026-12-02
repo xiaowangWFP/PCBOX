@@ -20,9 +20,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import com.phoneconsole.client.R;
 
@@ -105,6 +105,7 @@ public final class TouchpadPageController {
 
     private final Context context;
     private final Activity activity;
+    private final View root;
     private final ActionSink sink;
     private final SharedPreferences prefs;
     private final int touchSlop;
@@ -129,6 +130,9 @@ public final class TouchpadPageController {
 
     private final List<KeyEntry> keys = new ArrayList<>();
     private ThemeManager.AppTheme activeTheme = ThemeManager.AppTheme.OLED;
+    private AlertDialog activeDialog;
+    private int lastPadWidth;
+    private int lastPadHeight;
     private boolean volumeScrollEnabled;
     private boolean hapticsEnabled;
     private boolean gestureEnabled;
@@ -139,6 +143,7 @@ public final class TouchpadPageController {
                                   @NonNull View root, @NonNull ActionSink sink) {
         this.context = context;
         this.activity = activity;
+        this.root = root;
         this.sink = sink;
         this.prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
@@ -161,6 +166,21 @@ public final class TouchpadPageController {
         currentKeyView = root.findViewById(R.id.tpCurrentKey);
         renameButton = root.findViewById(R.id.tpRenameKey);
         deleteButton = root.findViewById(R.id.tpDeleteKey);
+
+        if (padLayer != null) {
+            padLayer.addOnLayoutChangeListener((v, left, top, right, bottom,
+                                                oldLeft, oldTop, oldRight, oldBottom) -> {
+                int w = right - left;
+                int h = bottom - top;
+                if (w > 0 && h > 0 && (w != lastPadWidth || h != lastPadHeight)) {
+                    lastPadWidth = w;
+                    lastPadHeight = h;
+                    for (KeyEntry key : keys) {
+                        applyKeyPosition(key);
+                    }
+                }
+            });
+        }
 
         loadKeys();
         bindTouchpad();
@@ -198,6 +218,16 @@ public final class TouchpadPageController {
         showKeyPickerDialog();
     }
 
+    public boolean isSettingsPanelOpen() {
+        return settingsPanel != null && settingsPanel.getVisibility() == View.VISIBLE;
+    }
+
+    public void closeSettingsPanel() {
+        if (settingsPanel != null) {
+            settingsPanel.setVisibility(View.GONE);
+        }
+    }
+
     public void applyTheme(@NonNull ThemeManager.AppTheme theme) {
         this.activeTheme = theme;
         if (touchpad != null) {
@@ -229,35 +259,26 @@ public final class TouchpadPageController {
         if (currentKeyView != null) {
             currentKeyView.setTextColor(theme.accent);
         }
-        View settingsBtn = activity.findViewById(R.id.tpSettingsButton);
+        View settingsBtn = root.findViewById(R.id.tpSettingsButton);
         if (settingsBtn instanceof android.widget.ImageView) {
             settingsBtn.setBackground(ThemeManager.roundRect(context, theme.cardAltBg, theme.border, theme.btnRadiusDp));
             ((android.widget.ImageView) settingsBtn).setColorFilter(theme.textPrimary);
         }
-        View voiceBtn = activity.findViewById(R.id.tpVoiceButton);
-        if (voiceBtn instanceof TextView) {
-            ThemeManager.styleCard(voiceBtn, theme);
-            ((TextView) voiceBtn).setTextColor(theme.textPrimary);
-        }
-        View voiceResult = activity.findViewById(R.id.tpVoiceResult);
+        voiceInput.applyTheme(theme);
+        View voiceResult = root.findViewById(R.id.tpVoiceResult);
         if (voiceResult != null) {
             ThemeManager.styleCard(voiceResult, theme);
         }
-        View voiceHint = activity.findViewById(R.id.tpVoiceHint);
-        if (voiceHint instanceof TextView) {
-            ThemeManager.styleCard(voiceHint, theme);
-            ((TextView) voiceHint).setTextColor(theme.textSecondary);
-        }
-        EditText voiceText = activity.findViewById(R.id.tpVoiceText);
+        EditText voiceText = root.findViewById(R.id.tpVoiceText);
         if (voiceText != null) {
             voiceText.setTextColor(theme.textPrimary);
             voiceText.setHintTextColor(theme.textMuted);
         }
-        View voiceSend = activity.findViewById(R.id.tpVoiceSend);
+        View voiceSend = root.findViewById(R.id.tpVoiceSend);
         if (voiceSend instanceof TextView) {
             ThemeManager.stylePillButton((TextView) voiceSend, theme, true, false);
         }
-        View voiceClose = activity.findViewById(R.id.tpVoiceClose);
+        View voiceClose = root.findViewById(R.id.tpVoiceClose);
         if (voiceClose instanceof TextView) {
             ThemeManager.styleSoftAccentButton((TextView) voiceClose, theme, false);
         }
@@ -275,6 +296,10 @@ public final class TouchpadPageController {
             return;
         }
         int id = view.getId();
+        if (id == R.id.tpSettingsDivider) {
+            view.setBackgroundColor(theme.border);
+            return;
+        }
         if (id == R.id.tpAdjustButton || id == R.id.tpRenameKey || id == R.id.tpDeleteKey) {
             return;
         }
@@ -289,6 +314,14 @@ public final class TouchpadPageController {
     }
 
     public void destroy() {
+        if (activeDialog != null) {
+            try {
+                activeDialog.dismiss();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            activeDialog = null;
+        }
         voiceInput.destroy();
     }
 
@@ -421,11 +454,11 @@ public final class TouchpadPageController {
 
         View gestureHelp = root.findViewById(R.id.tpGestureHelp);
         if (gestureHelp != null) {
-            gestureHelp.setOnClickListener(v -> new AlertDialog.Builder(context)
+            gestureHelp.setOnClickListener(v -> showManagedDialog(new AlertDialog.Builder(context)
                     .setTitle(R.string.touchpad_gesture_help)
                     .setMessage(R.string.touchpad_gesture_detail)
                     .setPositiveButton(R.string.touchpad_gesture_help_ok, null)
-                    .show());
+                    .create()));
         }
 
         View reset = root.findViewById(R.id.tpPadReset);
@@ -737,6 +770,7 @@ public final class TouchpadPageController {
                             saveKeyPosition(key);
                         } else {
                             selectKey(key.id);
+                            view.performClick();
                         }
                         dragging = false;
                         return true;
@@ -780,6 +814,8 @@ public final class TouchpadPageController {
 
         labelInput.setText("快捷键 " + (keys.size() + 1));
         labelInput.setSelectAllOnFocus(true);
+        ThemeManager.styleInput(labelInput, activeTheme);
+        preview.setTextColor(activeTheme.accent);
 
         LinkedHashSet<String> selected = new LinkedHashSet<>();
         Map<String, String> displayOf = new HashMap<>();
@@ -802,8 +838,6 @@ public final class TouchpadPageController {
                 picker.setText(display);
                 picker.setGravity(Gravity.CENTER);
                 picker.setTextSize(11f);
-                picker.setBackgroundResource(R.drawable.bg_ghost_button);
-                picker.setTextColor(ContextCompat.getColor(context, R.color.text_primary));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
                 lp.setMargins(dp(2), 0, dp(2), 0);
                 picker.setLayoutParams(lp);
@@ -831,7 +865,7 @@ public final class TouchpadPageController {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认", null)
                 .create();
-        dialog.setOnShowListener(ignored -> {
+        showManagedDialog(dialog, () -> {
             Window window = dialog.getWindow();
             if (window != null) {
                 window.setLayout((int) (context.getResources().getDisplayMetrics().widthPixels * 0.92f),
@@ -865,16 +899,12 @@ public final class TouchpadPageController {
                 dialog.dismiss();
             });
         });
-        dialog.show();
     }
 
     private void updatePickerStyles(Set<String> selected, Map<String, TextView> pickers) {
         for (Map.Entry<String, TextView> entry : pickers.entrySet()) {
             boolean active = selected.contains(entry.getKey());
-            entry.getValue().setBackgroundResource(active
-                    ? R.drawable.bg_primary_button : R.drawable.bg_ghost_button);
-            entry.getValue().setTextColor(ContextCompat.getColor(context,
-                    active ? R.color.text_on_accent : R.color.text_primary));
+            ThemeManager.stylePillButton(entry.getValue(), activeTheme, active, false);
         }
     }
 
@@ -884,13 +914,25 @@ public final class TouchpadPageController {
         }
         List<String> names = new ArrayList<>();
         for (String value : orderKeys(selected)) {
-            names.add(displayOf.getOrDefault(value, value));
+            String mapped = displayOf.get(value);
+            names.add(mapped != null ? mapped : value);
         }
-        return String.join(" + ", names);
+        return joinStrings(" + ", names);
     }
 
     private String buildComboValue(Set<String> selected) {
-        return String.join("+", orderKeys(selected));
+        return joinStrings("+", orderKeys(selected));
+    }
+
+    private static String joinStrings(String delimiter, List<String> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) {
+                sb.append(delimiter);
+            }
+            sb.append(parts.get(i));
+        }
+        return sb.toString();
     }
 
     private List<String> orderKeys(Set<String> selected) {
@@ -921,12 +963,13 @@ public final class TouchpadPageController {
         input.setSelectAllOnFocus(true);
         int pad = dp(16);
         input.setPadding(pad, dp(8), pad, dp(8));
+        ThemeManager.styleInput(input, activeTheme);
 
-        new AlertDialog.Builder(context)
+        AlertDialog dialog = new AlertDialog.Builder(context)
                 .setTitle(R.string.touchpad_rename_key)
                 .setView(input)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("保存", (dialog, which) -> {
+                .setPositiveButton("保存", (d, which) -> {
                     String label = input.getText().toString().trim();
                     if (label.isEmpty()) {
                         return;
@@ -938,7 +981,38 @@ public final class TouchpadPageController {
                     saveKeys();
                     refreshSelectionUi();
                 })
-                .show();
+                .create();
+        showManagedDialog(dialog);
+    }
+
+    private void showManagedDialog(@NonNull AlertDialog dialog) {
+        showManagedDialog(dialog, null);
+    }
+
+    private void showManagedDialog(@NonNull AlertDialog dialog, @Nullable Runnable onShow) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (activeDialog != null) {
+            try {
+                activeDialog.dismiss();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        activeDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeDialog == dialog) {
+                activeDialog = null;
+            }
+        });
+        dialog.setOnShowListener(d -> {
+            ThemeManager.styleAlertDialog(dialog, activeTheme);
+            if (onShow != null) {
+                onShow.run();
+            }
+        });
+        dialog.show();
     }
 
     private void deleteSelectedKey() {

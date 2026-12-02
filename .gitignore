@@ -5,6 +5,7 @@
 *.md
 *.markdown
 !README.md
+!README.MD
 
 # ============================================================
 # 构建产物与分发包
@@ -12,12 +13,14 @@
 .gradle/
 **/build/
 **/target/
+**/.cxx/
 *.class
 *.dex
 *.flat
 *.apk
 *.aab
 dist/
+分享包.zip
 
 # ============================================================
 # IDE / 系统垃圾
@@ -40,6 +43,8 @@ tools/
 local.properties
 keystore.properties
 keystore/
+*.jks
+*.keystore
 config.json
 
 # ============================================================
@@ -55,3 +60,4 @@ drivers/vdd/VirtualDisplayDriver/
 # ============================================================
 bench/tmp/
 bench/artifacts/*.jar
+*.bak

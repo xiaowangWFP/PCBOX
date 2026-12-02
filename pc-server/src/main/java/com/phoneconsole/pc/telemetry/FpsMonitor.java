@@ -1,5 +1,6 @@
 package com.phoneconsole.pc.telemetry;
 
+import com.phoneconsole.pc.runtime.AppPaths;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Platform;
@@ -10,9 +11,7 @@ import com.sun.jna.ptr.IntByReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
  * 基于 Windows ETW（DXGI / D3D9 / DxgKrnl）的实时屏幕与前台应用帧率采集器。
@@ -75,7 +74,7 @@ public final class FpsMonitor {
         return false;
     }
 
-    public Sample sample() {
+    public synchronized Sample sample() {
         if (!started || api == null) {
             return new Sample(-1, "");
         }
@@ -130,16 +129,11 @@ public final class FpsMonitor {
     }
 
     private static Path resolveDllPath() {
-        for (Path p : List.of(
-                Path.of("native\\fps_probe.dll"),
-                Path.of("pc-server\\native\\fps_probe.dll"),
-                Path.of("drivers\\fps\\fps_probe.dll"),
-                Path.of("..\\drivers\\fps\\fps_probe.dll"))) {
-            if (Files.isRegularFile(p)) {
-                return p.toAbsolutePath().normalize();
-            }
-        }
-        return null;
+        return AppPaths.resolveExistingFile(
+                "native\\fps_probe.dll",
+                "pc-server\\native\\fps_probe.dll",
+                "drivers\\fps\\fps_probe.dll",
+                "..\\drivers\\fps\\fps_probe.dll");
     }
 }
 

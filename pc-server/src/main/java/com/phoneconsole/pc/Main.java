@@ -61,17 +61,6 @@ public final class Main {
 
         ControlWebSocketServer wsServer = new ControlWebSocketServer(
                 new InetSocketAddress("0.0.0.0", config.network.wsPort), config, engine);
-        // 手机端增删自定义按键后，把最新配置写回 config.json
-        wsServer.setConfigPersister(updated -> {
-            try {
-                ConfigStore.save(configPath, updated);
-            } catch (IOException e) {
-                log.error("保存自定义按键配置失败", e);
-            }
-        });
-        wsServer.start();
-        log.info("手机端连接地址：ws://<PC-IP>:{}", config.network.wsPort);
-
         int camForwardPort = (config.camera != null && config.camera.enabled) ? config.camera.rtspPort : 0;
         AdbPortForwarder adb = new AdbPortForwarder(config.network, config.network.wsPort, camForwardPort);
         AdbAutoUnlockService autoUnlock = new AdbAutoUnlockService(
@@ -90,45 +79,64 @@ public final class Main {
                         wsServer.broadcastCameraStatus(status);
                     }
                 });
-        wsServer.setCameraBridge(cameraBridge);
         ConsoleRuntime runtime = new ConsoleRuntime(
                 configPath, config, engine, wsServer, adb, autoUnlock, watcher, cameraBridge);
-        adb.setAutoUnlockSupplier(() -> wsServer.currentConfig() != null ? wsServer.currentConfig().autoUnlock : null);
+        StaticHttpServer httpServer = new StaticHttpServer(
+                config.network.httpPort, runtime::config, new AdminApi(runtime));
+        TelemetryService telemetry = new TelemetryService(1000, wsServer::broadcast, engine.media());
+
+        // 在启动监听端口前完成所有依赖注入，避免早期接入客户端读到空回调
+        wsServer.setConfigPersister(updated -> {
+            try {
+                ConfigStore.save(configPath, updated);
+            } catch (IOException e) {
+                log.error("保存自定义按键配置失败", e);
+            }
+        });
+        wsServer.setDeckKeyHandlers(runtime::addDeckButton, runtime::deleteDeckButton);
+        wsServer.setCameraBridge(cameraBridge);
         wsServer.setWiredAdbSupplier(adb::hasWiredOnline);
+        wsServer.setUsbUnlockBridge(
+                autoUnlock::statusMap,
+                runtime::updateUsbUnlock,
+                runtime::triggerUsbUnlockNow);
+        wsServer.setPageSwitchListener(watcher::syncCurrentPage);
+        wsServer.setTelemetry(telemetry);
+        // 新连接接入时立即补一帧遥测，页面不必等下一个 1 秒周期
+        wsServer.setTelemetrySource(telemetry::snapshotJson);
+        wsServer.setHttpPort(httpServer.port());
+        wsServer.setFatalErrorHandler(ex -> {
+            stopQuietly("静态资源服务", httpServer::stop);
+            stopQuietly("动作引擎", engine::shutdown);
+            fatal("WebSocket 服务启动失败（端口 " + config.network.wsPort + "）：" + ex.getMessage());
+        });
+
+        adb.setAutoUnlockSupplier(() -> wsServer.currentConfig() != null ? wsServer.currentConfig().autoUnlock : null);
         adb.setDeviceObserver(devices -> {
             autoUnlock.onOnlineDevices(devices);
             wsServer.refreshPhoneSessions();
         });
         autoUnlock.setStateListener(wsServer::broadcastUsbUnlockState);
-        wsServer.setUsbUnlockBridge(
-                autoUnlock::statusMap,
-                runtime::updateUsbUnlock,
-                runtime::triggerUsbUnlockNow);
 
-        StaticHttpServer httpServer = new StaticHttpServer(
-                config.network.httpPort, runtime::config, new AdminApi(runtime));
+        final TrayManager[] trayRef = new TrayManager[1];
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            LogBuffer.get().warn("CORE", "收到退出信号，正在停止服务");
+            shutdown(wsServer, httpServer, telemetry, adb, autoUnlock, watcher, cameraBridge, engine);
+            if (trayRef[0] != null) {
+                trayRef[0].remove();
+            }
+        }, "shutdown-hook"));
+
+        wsServer.start();
+        log.info("手机端连接地址：ws://<PC-IP>:{}", config.network.wsPort);
         httpServer.start();
-
-        TelemetryService telemetry = new TelemetryService(1000, wsServer::broadcast, engine.media());
-    wsServer.setTelemetry(telemetry);
-        // 新连接接入时立即补一帧遥测，页面不必等下一个 1 秒周期
-        wsServer.setTelemetrySource(telemetry::snapshotJson);
         telemetry.start();
-
         adb.start();
         watcher.start();
         cameraBridge.start();
 
         String debugUrl = "http://127.0.0.1:" + config.network.httpPort + "/";
-        TrayManager tray = TrayManager.install(debugUrl);
-
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            LogBuffer.get().warn("CORE", "收到退出信号，正在停止服务");
-            shutdown(wsServer, httpServer, telemetry, adb, autoUnlock, watcher, cameraBridge, engine);
-            if (tray != null) {
-                tray.remove();
-            }
-        }, "shutdown-hook"));
+        trayRef[0] = TrayManager.install(debugUrl);
 
         log.info("PC 服务端已就绪（调试页面：{}），按 Ctrl+C 退出", debugUrl);
         LogBuffer.get().info("CORE", "PC 服务端已就绪，网页控制台：" + debugUrl);

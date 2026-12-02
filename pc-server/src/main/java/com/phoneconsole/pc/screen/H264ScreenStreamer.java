@@ -1,6 +1,7 @@
 package com.phoneconsole.pc.screen;
 
 import com.phoneconsole.pc.config.AppConfig;
+import com.phoneconsole.pc.runtime.AppPaths;
 import com.phoneconsole.pc.runtime.LogBuffer;
 import org.java_websocket.WebSocket;
 import org.slf4j.Logger;
@@ -79,6 +80,7 @@ public final class H264ScreenStreamer {
     private volatile int activeSession = -1;
     private int sessionCounter;
     private volatile Process process;
+    private volatile boolean restartRequested;
     private Thread pumpThread;
     /** 采集通道降级：0 = gdigrab 按屏裁剪，1 = gdigrab 整块桌面 */
     private volatile int captureMode;
@@ -120,24 +122,27 @@ public final class H264ScreenStreamer {
 
     /** 订阅；首个订阅者会拉起编码进程。返回是否成功开始 */
     public boolean subscribe(WebSocket conn, Sink sink) {
+        if (conn == null || sink == null) {
+            return false;
+        }
         synchronized (lock) {
+            if (!running && executable().isBlank()) {
+                return false;
+            }
             subscribers.put(conn, new Subscriber(sink));
             if (running) {
                 return true;
             }
-            if (executable().isBlank()) {
-                subscribers.remove(conn);
-                return false;
-            }
             // 先同步算出目标分辨率，保证调用方紧接着下发的 screen_state 尺寸准确
             int target = monitorIndex();
-            int[] initialSize = outputSize(target);
+            int[] initialSize = outputSize(target, 0);
             outputWidth = initialSize[0];
             outputHeight = initialSize[1];
 
             statsStart = System.nanoTime();
             statsFrames = 0;
             statsBytes = 0;
+            restartRequested = false;
             running = true;
             activeSession = ++sessionCounter;
             int session = activeSession;
@@ -149,6 +154,9 @@ public final class H264ScreenStreamer {
     }
 
     public void unsubscribe(WebSocket conn) {
+        if (conn == null) {
+            return;
+        }
         synchronized (lock) {
             subscribers.remove(conn);
             if (subscribers.isEmpty()) {
@@ -164,8 +172,9 @@ public final class H264ScreenStreamer {
         }
     }
 
-    /** 只销毁当前编码进程，保持 running 状态，pumpLoop 会按最新 monitor 重启 */
+    /** 只销毁当前编码进程，保持 running 状态，pumpLoop 会按最新参数立即重启 */
     public void restartEncoder() {
+        restartRequested = true;
         Process current = process;
         if (current != null) {
             current.destroyForcibly();
@@ -174,6 +183,7 @@ public final class H264ScreenStreamer {
 
     private void stopLocked() {
         running = false;
+        restartRequested = false;
         activeSession = -1;
         Process current = process;
         process = null;
@@ -202,8 +212,7 @@ public final class H264ScreenStreamer {
     }
 
     private String executable() {
-        String value = screen().ffmpegExecutable;
-        return value == null ? "" : value.trim();
+        return AppPaths.resolveFfmpegExecutable(screen());
     }
 
     private List<String> command(int target, int mode, int width, int height) {
@@ -263,11 +272,12 @@ public final class H264ScreenStreamer {
     }
 
     /** 按采集源比例算出输出尺寸：限制在 maxWidth x maxHeight 的像素预算内，宽高取偶数（x264 要求） */
-    private int[] outputSize(int target) {
+    int[] outputSize(int target, int mode) {
         AppConfig.Screen screen = screen();
         int maxWidth = Math.max(2, screen.maxWidth & ~1);
         int maxHeight = Math.max(2, screen.maxHeight & ~1);
-        Rectangle source = target >= 0 ? physicalBounds(target) : desktopBounds();
+        boolean localCapture = target >= 0 && mode == 0;
+        Rectangle source = localCapture ? physicalBounds(target) : desktopBounds();
         if (source == null || source.width <= 1 || source.height <= 1) {
             return new int[]{maxWidth, maxHeight};
         }
@@ -328,7 +338,7 @@ public final class H264ScreenStreamer {
                     captureMode = 0;
                 }
                 int mode = captureMode;
-                int[] size = outputSize(target);
+                int[] size = outputSize(target, mode);
                 outputWidth = size[0];
                 outputHeight = size[1];
                 List<String> command = command(target, mode, size[0], size[1]);
@@ -339,6 +349,11 @@ public final class H264ScreenStreamer {
                 Process started = new ProcessBuilder(command)
                         .redirectErrorStream(false)
                         .start();
+                try {
+                    started.getOutputStream().close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
                 if (!isActive(session)) {
                     started.destroyForcibly();
                     break;
@@ -355,6 +370,12 @@ public final class H264ScreenStreamer {
                 int exitCode = started.waitFor();
                 if (!isActive(session)) {
                     break;
+                }
+                if (restartRequested) {
+                    restartRequested = false;
+                    rapidFailures = 0;
+                    markAllUnsynced();
+                    continue;
                 }
                 long lived = System.currentTimeMillis() - startedAt;
                 // 单屏裁剪失败（坐标越界等）时退回整块桌面，避免整个推流不可用
@@ -502,17 +523,20 @@ public final class H264ScreenStreamer {
         }
     }
 
-    private record AccessUnit(byte[] data, boolean keyframe, boolean hasSps, boolean hasPps) {
+    record AccessUnit(byte[] data, boolean keyframe, boolean hasSps, boolean hasPps) {
     }
 
     /**
      * Annex-B 增量拆包：按 AUD（NAL type 9）切分访问单元。
      * 每个 AU 以 AUD 开头，包含 SPS/PPS（x264 repeat_headers）与若干 slice。
      */
-    private static final class AnnexBParser {
+    static final class AnnexBParser {
+
+        private static final int INITIAL_BUFFER_BYTES = 256 * 1024;
+        private static final int MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
         private final Consumer<AccessUnit> consumer;
-        private byte[] buffer = new byte[256 * 1024];
+        private byte[] buffer = new byte[INITIAL_BUFFER_BYTES];
         private int length;
         private int nalStart;
         private int zeros;
@@ -528,7 +552,9 @@ public final class H264ScreenStreamer {
         void feed(byte[] data, int offset, int count) {
             for (int i = 0; i < count; i++) {
                 byte value = data[offset + i];
-                append(value);
+                if (!append(value)) {
+                    continue;
+                }
 
                 if (value == 0) {
                     zeros++;
@@ -545,8 +571,15 @@ public final class H264ScreenStreamer {
                     int type = value & 0x1f;
                     if (type == 9 && nalStart > 0) {
                         emit(0, nalStart);
-                        System.arraycopy(buffer, nalStart, buffer, 0, length - nalStart);
-                        length -= nalStart;
+                        int rem = length - nalStart;
+                        if (buffer.length > 2 * 1024 * 1024 && rem < INITIAL_BUFFER_BYTES) {
+                            byte[] shrunk = new byte[INITIAL_BUFFER_BYTES];
+                            System.arraycopy(buffer, nalStart, shrunk, 0, rem);
+                            buffer = shrunk;
+                        } else {
+                            System.arraycopy(buffer, nalStart, buffer, 0, rem);
+                        }
+                        length = rem;
                         nalStart = 0;
                     }
                     switch (type) {
@@ -561,11 +594,28 @@ public final class H264ScreenStreamer {
             }
         }
 
-        private void append(byte value) {
+        private boolean append(byte value) {
             if (length == buffer.length) {
-                buffer = Arrays.copyOf(buffer, buffer.length * 2);
+                if (buffer.length >= MAX_BUFFER_BYTES) {
+                    reset();
+                    return false;
+                }
+                int nextCap = Math.min(MAX_BUFFER_BYTES, buffer.length * 2);
+                buffer = Arrays.copyOf(buffer, nextCap);
             }
             buffer[length++] = value;
+            return true;
+        }
+
+        private void reset() {
+            buffer = new byte[INITIAL_BUFFER_BYTES];
+            length = 0;
+            nalStart = 0;
+            zeros = 0;
+            inHeader = false;
+            hasIdr = false;
+            hasSps = false;
+            hasPps = false;
         }
 
         private void emit(int from, int to) {

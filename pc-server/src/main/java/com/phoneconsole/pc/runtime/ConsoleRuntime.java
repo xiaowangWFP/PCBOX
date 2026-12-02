@@ -14,9 +14,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 服务端管理页的运行时入口：状态查询、配置热重载、日志与退出。
@@ -157,7 +160,7 @@ public final class ConsoleRuntime {
     }
 
     public String configContent() {
-        return ConfigStore.toJson(config);
+        return ConfigStore.toRedactedJson(config);
     }
 
     /** 校验 -> 落盘 -> 热重载；失败时保持运行中的旧配置不变 */
@@ -169,73 +172,184 @@ public final class ConsoleRuntime {
             LogBuffer.get().warn("ADMIN", "配置校验未通过：" + e.getMessage());
             return failure(e.getMessage());
         }
-        return saveParsedConfig(parsed, "配置已保存并热重载");
+        AppConfig previous = config;
+        if (parsed.autoUnlock != null && ConfigStore.PASSWORD_MASK.equals(parsed.autoUnlock.password)) {
+            parsed.autoUnlock.password = (previous != null && previous.autoUnlock != null
+                    && previous.autoUnlock.password != null)
+                    ? previous.autoUnlock.password
+                    : "";
+        }
+        return saveParsedConfig(parsed, "配置已保存并热重载", true);
     }
 
     /** 来自管理网页或手机端的 USB 自动亮屏解锁设置变更 */
     public synchronized Map<String, Object> updateUsbUnlock(JsonObject params) {
-        AppConfig parsed;
-        try {
-            parsed = ConfigStore.parse(ConfigStore.toJson(config));
-        } catch (IOException e) {
-            return failure("解析当前配置失败：" + e.getMessage());
-        }
+        AppConfig parsed = ConfigStore.copy(config);
         if (parsed.autoUnlock == null) {
             parsed.autoUnlock = new AppConfig.AutoUnlock();
         }
         if (params != null) {
-            if (params.has("enabled") && !params.get("enabled").isJsonNull()) {
-                parsed.autoUnlock.enabled = params.get("enabled").getAsBoolean();
-            }
-            if (params.has("triggerMode") && !params.get("triggerMode").isJsonNull()) {
-                String mode = params.get("triggerMode").getAsString().trim();
-                parsed.autoUnlock.triggerMode = "on_startup".equalsIgnoreCase(mode) ? "on_startup" : "on_connect";
-            }
-            if (params.has("swipeToUnlock") && !params.get("swipeToUnlock").isJsonNull()) {
-                parsed.autoUnlock.swipeToUnlock = params.get("swipeToUnlock").getAsBoolean();
-            }
-            if (params.has("launchApp") && !params.get("launchApp").isJsonNull()) {
-                parsed.autoUnlock.launchApp = params.get("launchApp").getAsBoolean();
-            }
-            if (params.has("packageName") && !params.get("packageName").isJsonNull()) {
-                String pkg = params.get("packageName").getAsString().trim();
-                if (!pkg.isEmpty()) {
-                    parsed.autoUnlock.packageName = pkg;
+            try {
+                if (hasValue(params, "enabled")) {
+                    parsed.autoUnlock.enabled = params.get("enabled").getAsBoolean();
                 }
-            }
-            if (params.has("activityName") && !params.get("activityName").isJsonNull()) {
-                String act = params.get("activityName").getAsString().trim();
-                if (!act.isEmpty()) {
-                    parsed.autoUnlock.activityName = act;
+                if (hasValue(params, "triggerMode")) {
+                    String mode = params.get("triggerMode").getAsString().trim();
+                    parsed.autoUnlock.triggerMode = "on_startup".equalsIgnoreCase(mode) ? "on_startup" : "on_connect";
                 }
-            }
-            boolean clearPwd = params.has("clearPassword")
-                    && !params.get("clearPassword").isJsonNull()
-                    && params.get("clearPassword").getAsBoolean();
-            if (clearPwd) {
-                parsed.autoUnlock.password = "";
-            } else if (params.has("password") && !params.get("password").isJsonNull()) {
-                String pwd = params.get("password").getAsString();
-                if (!pwd.isEmpty()) {
-                    parsed.autoUnlock.password = pwd;
+                if (hasValue(params, "swipeToUnlock")) {
+                    parsed.autoUnlock.swipeToUnlock = params.get("swipeToUnlock").getAsBoolean();
                 }
-            }
-            if (params.has("wirelessEnabled") && !params.get("wirelessEnabled").isJsonNull()) {
-                parsed.autoUnlock.wirelessEnabled = params.get("wirelessEnabled").getAsBoolean();
-            }
-            if (params.has("wirelessEndpoint") && !params.get("wirelessEndpoint").isJsonNull()) {
-                String endpoint = params.get("wirelessEndpoint").getAsString().trim();
-                if (!endpoint.isEmpty() && !ConfigStore.isValidHostPort(endpoint)) {
-                    return failure("无线调试地址格式需为 IP:端口（如 10.26.3.135:33007）");
+                if (hasValue(params, "launchApp")) {
+                    parsed.autoUnlock.launchApp = params.get("launchApp").getAsBoolean();
                 }
-                parsed.autoUnlock.wirelessEndpoint = endpoint;
-            }
-            if (params.has("wirelessMdnsAutoDiscover") && !params.get("wirelessMdnsAutoDiscover").isJsonNull()) {
-                parsed.autoUnlock.wirelessMdnsAutoDiscover = params.get("wirelessMdnsAutoDiscover").getAsBoolean();
+                if (hasValue(params, "packageName")) {
+                    String pkg = params.get("packageName").getAsString().trim();
+                    if (!pkg.isEmpty()) {
+                        if (!ConfigStore.isValidComponentPart(pkg)) {
+                            return failure("packageName 包含非法字符");
+                        }
+                        parsed.autoUnlock.packageName = pkg;
+                    }
+                }
+                if (hasValue(params, "activityName")) {
+                    String act = params.get("activityName").getAsString().trim();
+                    if (!act.isEmpty()) {
+                        if (!ConfigStore.isValidComponentPart(act)) {
+                            return failure("activityName 包含非法字符");
+                        }
+                        parsed.autoUnlock.activityName = act;
+                    }
+                }
+                boolean clearPwd = hasValue(params, "clearPassword") && params.get("clearPassword").getAsBoolean();
+                if (clearPwd) {
+                    parsed.autoUnlock.password = "";
+                } else if (hasValue(params, "password")) {
+                    String pwd = params.get("password").getAsString();
+                    if (!pwd.isEmpty() && !ConfigStore.PASSWORD_MASK.equals(pwd)) {
+                        parsed.autoUnlock.password = pwd;
+                    }
+                }
+                if (hasValue(params, "wirelessEnabled")) {
+                    parsed.autoUnlock.wirelessEnabled = params.get("wirelessEnabled").getAsBoolean();
+                }
+                if (hasValue(params, "wirelessEndpoint")) {
+                    String endpoint = params.get("wirelessEndpoint").getAsString().trim();
+                    if (!endpoint.isEmpty() && !ConfigStore.isValidHostPort(endpoint)) {
+                        return failure("无线调试地址格式需为 IP:端口（如 10.26.3.135:33007）");
+                    }
+                    parsed.autoUnlock.wirelessEndpoint = endpoint;
+                }
+                if (hasValue(params, "wirelessMdnsAutoDiscover")) {
+                    parsed.autoUnlock.wirelessMdnsAutoDiscover = params.get("wirelessMdnsAutoDiscover").getAsBoolean();
+                }
+            } catch (RuntimeException e) {
+                return failure("自动解锁参数格式无效：" + e.getMessage());
             }
         }
-        adb.resetWirelessBackoff();
-        return saveParsedConfig(parsed, "自动唤醒与无线调试设置已保存");
+        try {
+            parsed = ConfigStore.parse(ConfigStore.toJson(parsed));
+        } catch (IOException e) {
+            return failure(e.getMessage());
+        }
+        if (adb != null) {
+            adb.resetWirelessBackoff();
+        }
+        return saveParsedConfig(parsed, "自动唤醒与无线调试设置已保存", true);
+    }
+
+    /** 来自手机端或网页端的自定义按键新增（统一在 ConsoleRuntime 锁内修改与原子落盘） */
+    public synchronized Map<String, Object> addDeckButton(String pageId, String label, String actionType,
+                                                          String target, String bgColorHex) {
+        String safeLabel = label == null ? "" : label.trim();
+        String safeType = actionType == null ? "" : actionType.trim().toLowerCase(Locale.ROOT);
+        String safeTarget = target == null ? "" : target.trim();
+        String safeBg = bgColorHex == null || bgColorHex.isBlank() ? "#1E293B" : bgColorHex.trim();
+        if (safeLabel.isEmpty() || safeType.isEmpty() || safeTarget.isEmpty()) {
+            return failure("新增按键参数不完整");
+        }
+        AppConfig.ActionConfig action = new AppConfig.ActionConfig();
+        action.type = safeType;
+        switch (safeType) {
+            case "hotkey" -> {
+                List<String> keys = Arrays.stream(safeTarget.toLowerCase(Locale.ROOT).split("\\+"))
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .toList();
+                if (keys.isEmpty()) {
+                    return failure("hotkey 缺少有效按键");
+                }
+                action.keys = keys;
+            }
+            case "media" -> {
+                String cmd = safeTarget.toLowerCase(Locale.ROOT);
+                if (!ConfigStore.isSupportedMediaCommand(cmd)) {
+                    return failure("不支持的媒体指令：" + safeTarget);
+                }
+                action.command = cmd;
+            }
+            case "launch", "url", "script" -> action.target = safeTarget;
+            default -> {
+                return failure("不支持的动作类型：" + safeType);
+            }
+        }
+
+        AppConfig next = ConfigStore.copy(config);
+        AppConfig.PageConfig page = (pageId == null || pageId.isBlank()) ? next.defaultPage() : next.page(pageId);
+        if (page == null) {
+            return failure("页面不存在：" + pageId);
+        }
+        AppConfig.ButtonConfig button = new AppConfig.ButtonConfig();
+        button.id = "custom_" + UUID.randomUUID().toString().substring(0, 8);
+        button.label = safeLabel;
+        button.bgColor = safeBg;
+        button.state = "normal";
+        button.action = action;
+        if (page.buttons == null) {
+            page.buttons = new ArrayList<>();
+        }
+        page.buttons.add(button);
+        try {
+            next = ConfigStore.parse(ConfigStore.toJson(next));
+        } catch (IOException e) {
+            return failure(e.getMessage());
+        }
+        Map<String, Object> res = saveParsedConfig(next, "已新增自定义按键：" + safeLabel, false);
+        if (Boolean.TRUE.equals(res.get("ok")) && wsServer != null) {
+            wsServer.broadcastLayout(page.id);
+        }
+        return res;
+    }
+
+    /** 来自手机端或网页端的自定义按键删除（统一在 ConsoleRuntime 锁内修改与原子落盘） */
+    public synchronized Map<String, Object> deleteDeckButton(String pageId, String buttonId) {
+        String safeButtonId = buttonId == null ? "" : buttonId.trim();
+        if (safeButtonId.isEmpty()) {
+            return failure("缺少 buttonId");
+        }
+        AppConfig next = ConfigStore.copy(config);
+        AppConfig.PageConfig page = (pageId == null || pageId.isBlank()) ? next.defaultPage() : next.page(pageId);
+        if (page == null || page.buttons == null) {
+            return failure("页面不存在");
+        }
+        boolean removed = page.buttons.removeIf(b -> b != null && safeButtonId.equals(b.id));
+        if (!removed) {
+            return failure("未找到按钮：" + safeButtonId);
+        }
+        try {
+            next = ConfigStore.parse(ConfigStore.toJson(next));
+        } catch (IOException e) {
+            return failure(e.getMessage());
+        }
+        Map<String, Object> res = saveParsedConfig(next, "已删除自定义按键：" + safeButtonId, false);
+        if (Boolean.TRUE.equals(res.get("ok")) && wsServer != null) {
+            wsServer.broadcastLayout(page.id);
+        }
+        return res;
+    }
+
+    private static boolean hasValue(JsonObject obj, String key) {
+        return obj != null && obj.has(key) && !obj.get(key).isJsonNull();
     }
 
     public Map<String, Object> triggerUsbUnlockNow() {
@@ -301,7 +415,7 @@ public final class ConsoleRuntime {
         return fallback;
     }
 
-    private Map<String, Object> saveParsedConfig(AppConfig parsed, String message) {
+    private Map<String, Object> saveParsedConfig(AppConfig parsed, String message, boolean reloadLayout) {
         AppConfig previous = config;
         try {
             ConfigStore.save(configPath, parsed);
@@ -311,21 +425,31 @@ public final class ConsoleRuntime {
         }
 
         config = parsed;
-        engine.setConfig(parsed);
-        wsServer.setConfig(parsed);
-        watcher.setConfig(parsed);
-        adb.setNetwork(parsed.network);
-        adb.setForwardPort(parsed.camera != null && parsed.camera.enabled ? parsed.camera.rtspPort : 0);
+        if (engine != null) {
+            engine.setConfig(parsed);
+        }
+        if (wsServer != null) {
+            wsServer.setConfig(parsed);
+        }
+        if (watcher != null) {
+            watcher.setConfig(parsed);
+        }
+        if (adb != null) {
+            adb.setNetwork(parsed.network);
+            adb.setForwardPort(parsed.camera != null && parsed.camera.enabled ? parsed.camera.rtspPort : 0);
+        }
         if (cameraBridge != null) {
             cameraBridge.onConfigReloaded(parsed);
         }
         if (autoUnlock != null) {
             autoUnlock.notifyStateChanged();
         }
-        wsServer.reloadLayout();
+        if (reloadLayout && wsServer != null) {
+            wsServer.reloadLayout();
+        }
 
         List<String> warnings = new ArrayList<>();
-        if (networkChanged(previous.network, parsed.network)) {
+        if (previous != null && networkChanged(previous.network, parsed.network)) {
             warnings.add("network 中的端口 / adb 路径 / 轮询间隔需重启服务后生效");
         }
         LogBuffer.get().info("ADMIN", message + "：" + configPath.toAbsolutePath());

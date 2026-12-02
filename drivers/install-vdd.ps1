@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root 'vdd\VirtualDisplayDriver'
 $nef = Join-Path $root 'nefcon\x64\nefconc.exe'

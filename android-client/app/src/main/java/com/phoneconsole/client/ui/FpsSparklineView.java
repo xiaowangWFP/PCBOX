@@ -28,6 +28,8 @@ public class FpsSparklineView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path linePath = new Path();
     private final Path fillPath = new Path();
+    private final float[] xs = new float[MAX_SAMPLES];
+    private final float[] ys = new float[MAX_SAMPLES];
 
     private int accentColor = 0xFF38BDF8;
     private float maxScale = 200f;
@@ -80,6 +82,7 @@ public class FpsSparklineView extends View {
 
     public void clearSamples() {
         samples.clear();
+        maxScale = 200f;
         invalidate();
     }
 
@@ -123,9 +126,7 @@ public class FpsSparklineView extends View {
             return;
         }
 
-        int count = samples.size();
-        float[] xs = new float[count];
-        float[] ys = new float[count];
+        int count = Math.min(samples.size(), MAX_SAMPLES);
         float stepX = count == 1 ? w : (float) w / (count - 1);
         for (int i = 0; i < count; i++) {
             float ratio = Math.max(0f, Math.min(1f, samples.get(i) / Math.max(30f, maxScale)));

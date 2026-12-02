@@ -25,7 +25,6 @@ import androidx.core.content.ContextCompat;
 
 import com.pedro.common.ConnectChecker;
 import com.pedro.encoder.input.video.CameraHelper;
-import com.pedro.encoder.input.video.CameraOpenException;
 import com.pedro.library.view.GlInterface;
 import com.pedro.library.view.OpenGlView;
 import com.pedro.rtspserver.RtspServerCamera2;
@@ -82,6 +81,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
     private volatile boolean videoPrepared;
     private volatile int preparedOrientation = -1;
     private volatile long manualStopGuardUntilMs;
+    private static volatile long sManualStopGuardUntilMs;
     private volatile StateObserver observer;
     private Runnable pendingRestartRunnable;
     private boolean pendingRestartWasStreaming;
@@ -93,11 +93,20 @@ public class CameraStreamService extends Service implements ConnectChecker {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    public static void startCommand(Context context, String action, @Nullable CameraConfig cfg) {
-        startCommand(context, action, cfg, false);
+    public static boolean startCommand(Context context, String action, @Nullable CameraConfig cfg) {
+        return startCommand(context, action, cfg, false);
     }
 
-    public static void startCommand(Context context, String action, @Nullable CameraConfig cfg, boolean force) {
+    public static boolean startCommand(Context context, String action, @Nullable CameraConfig cfg, boolean force) {
+        if (ACTION_START_STREAM.equals(action)) {
+            if (!hasCameraPermission(context)) {
+                return false;
+            }
+            if (!force && SystemClock.elapsedRealtime() < sManualStopGuardUntilMs) {
+                Log.i(TAG, "冷却期内跳过后台拉流启动指令");
+                return false;
+            }
+        }
         Intent intent = new Intent(context, CameraStreamService.class);
         intent.setAction(action);
         intent.putExtra(EXTRA_FORCE, force);
@@ -116,10 +125,16 @@ public class CameraStreamService extends Service implements ConnectChecker {
             intent.putExtra(EXTRA_AUTO_DEMAND, cfg.autoDemand);
             intent.putExtra(EXTRA_CONSUMER_CONNECTED, cfg.consumerConnected);
         }
-        if (ACTION_START_STREAM.equals(action) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(context, intent);
-        } else {
-            context.startService(intent);
+        try {
+            if (ACTION_START_STREAM.equals(action) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ContextCompat.startForegroundService(context, intent);
+            } else {
+                context.startService(intent);
+            }
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "启动摄像头服务失败(" + action + "): " + e.getMessage());
+            return false;
         }
     }
 
@@ -142,11 +157,16 @@ public class CameraStreamService extends Service implements ConnectChecker {
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
-        final boolean sizeChanged = applyExtras(intent);
         if (ACTION_START_STREAM.equals(action)) {
             boolean force = intent.getBooleanExtra(EXTRA_FORCE, false);
             if (!force && SystemClock.elapsedRealtime() < manualStopGuardUntilMs) {
                 Log.i(TAG, "忽略手动停止冷却期内的旧自动拉流指令");
+                if (!foregroundActive && hasCameraPermission(this)) {
+                    // 若通过 startForegroundService 唤起，先完成前台绑定再退出，避免 5 秒超时崩溃
+                    if (enterForeground()) {
+                        exitForeground();
+                    }
+                }
                 notifyObserver();
                 if (!state.streaming && !foregroundActive && attachedPreview == null) {
                     stopSelf();
@@ -155,6 +175,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
             }
             if (force) {
                 manualStopGuardUntilMs = 0L;
+                sManualStopGuardUntilMs = 0L;
             }
             if (!hasCameraPermission(this)) {
                 state.permissionGranted = false;
@@ -164,7 +185,16 @@ public class CameraStreamService extends Service implements ConnectChecker {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            enterForeground();
+            final boolean sizeChanged = applyExtras(intent);
+            if (!enterForeground()) {
+                state.streaming = false;
+                state.error = "后台无法启动摄像头前台服务，请切回应用前台后重试";
+                notifyObserver();
+                if (attachedPreview == null) {
+                    stopSelf();
+                }
+                return START_NOT_STICKY;
+            }
             mainHandler.post(() -> {
                 if (pendingRestartRunnable != null) {
                     pendingRestartWasStreaming = true;
@@ -183,18 +213,12 @@ public class CameraStreamService extends Service implements ConnectChecker {
                 startStreamingInternal();
             });
         } else if (ACTION_STOP_STREAM.equals(action)) {
-            state.manual = false;
-            manualStopGuardUntilMs = SystemClock.elapsedRealtime() + 2500L;
+            applyExtras(intent);
+            markManualStopGuard();
             mainHandler.post(this::stopStreamingInternal);
         } else if (ACTION_UPDATE_CONFIG.equals(action)) {
-            mainHandler.post(() -> {
-                if (sizeChanged && (pendingRestartRunnable != null
-                        || (camera != null && (camera.isStreaming() || camera.isOnPreview())))) {
-                    restartStreamInternal();
-                } else {
-                    applyLiveOptionsAndRestartIfNeeded();
-                }
-            });
+            final boolean sizeChanged = applyExtras(intent);
+            mainHandler.post(() -> applyConfigUpdateOnMain(sizeChanged));
         }
         return START_NOT_STICKY;
     }
@@ -202,6 +226,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        observer = null;
         releaseCamera();
         super.onDestroy();
     }
@@ -277,20 +302,66 @@ public class CameraStreamService extends Service implements ConnectChecker {
 
     public void toggleManualStream() {
         if (state.streaming) {
-            state.manual = false;
-            manualStopGuardUntilMs = SystemClock.elapsedRealtime() + 2500L;
+            markManualStopGuard();
             mainHandler.post(this::stopStreamingInternal);
         } else {
             state.manual = true;
             manualStopGuardUntilMs = 0L;
-            startCommand(this, ACTION_START_STREAM, state, true);
+            sManualStopGuardUntilMs = 0L;
+            if (!startCommand(this, ACTION_START_STREAM, state, true)) {
+                state.manual = false;
+                state.streaming = false;
+                state.error = hasCameraPermission(this)
+                        ? "无法启动摄像头推流服务" : "需要相机权限才能开启虚拟摄像头";
+                notifyObserver();
+            }
         }
     }
 
     public void stopStream() {
-        state.manual = false;
-        manualStopGuardUntilMs = SystemClock.elapsedRealtime() + 2500L;
+        markManualStopGuard();
         mainHandler.post(this::stopStreamingInternal);
+    }
+
+    /** 绑定态直接下发配置更新，避免后台调用 startService 崩溃 */
+    public void updateConfigFromServer(@NonNull CameraConfig cfg) {
+        mainHandler.post(() -> {
+            boolean sizeChanged = applyConfig(cfg);
+            applyConfigUpdateOnMain(sizeChanged);
+        });
+    }
+
+    /** Activity 销毁时同步清理预览视图、停止推流并释放相机 */
+    public void onUiDestroy(@Nullable OpenGlView view, boolean stopStreaming) {
+        observer = null;
+        if (view == null || attachedPreview == view) {
+            attachedPreview = null;
+            state.previewing = false;
+        }
+        if (stopStreaming || state.streaming) {
+            markManualStopGuard();
+            stopStreamingInternal();
+        } else if (attachedPreview == null) {
+            cancelPendingRestart();
+            stopPreviewAndReleaseIfIdle();
+            stopSelf();
+        }
+    }
+
+    private void markManualStopGuard() {
+        state.manual = false;
+        long guardUntil = SystemClock.elapsedRealtime() + 2500L;
+        manualStopGuardUntilMs = guardUntil;
+        sManualStopGuardUntilMs = guardUntil;
+    }
+
+    private void applyConfigUpdateOnMain(boolean sizeChanged) {
+        if (sizeChanged && (pendingRestartRunnable != null
+                || (camera != null && (camera.isStreaming() || camera.isOnPreview())))) {
+            restartStreamInternal();
+        } else {
+            applyLiveOptionsAndRestartIfNeeded();
+        }
     }
 
     public void updatePrefsFromUi(boolean autoDemand, int width, int height) {
@@ -315,14 +386,18 @@ public class CameraStreamService extends Service implements ConnectChecker {
 
     public void switchCamera() {
         mainHandler.post(() -> {
+            String prevFacing = state.facing;
             state.facing = state.isFrontFacing() ? "back" : "front";
+            if (state.isFrontFacing()) {
+                state.flash = false;
+            }
             RtspServerCamera2 cam = camera;
             if (cam != null && (cam.isStreaming() || cam.isOnPreview())) {
                 try {
                     cam.switchCamera();
                     applyFlashSafe();
-                } catch (CameraOpenException e) {
-                    state.facing = state.isFrontFacing() ? "back" : "front";
+                } catch (Exception e) {
+                    state.facing = prevFacing;
                     state.error = "切换摄像头失败：" + e.getMessage();
                 }
             }
@@ -349,7 +424,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
             if (preparedOrientation == currentOrientation) {
                 return;
             }
-            if (cam.isStreaming() || cam.isOnPreview()) {
+            if (cam.isStreaming()) {
                 restartStreamInternal();
             }
         });
@@ -373,10 +448,55 @@ public class CameraStreamService extends Service implements ConnectChecker {
 
     public void toggleFlash() {
         mainHandler.post(() -> {
+            if (state.isFrontFacing()) {
+                state.flash = false;
+                state.error = "前置摄像头不支持闪光灯";
+                notifyObserver();
+                return;
+            }
             state.flash = !state.flash;
+            state.error = "";
             applyFlashSafe();
             notifyObserver();
         });
+    }
+
+    private boolean applyConfig(@NonNull CameraConfig cfg) {
+        boolean sizeChanged = false;
+        if (cfg.width > 0 && cfg.height > 0 && (cfg.width != state.width || cfg.height != state.height)) {
+            state.width = cfg.width;
+            state.height = cfg.height;
+            videoPrepared = false;
+            preparedOrientation = -1;
+            sizeChanged = true;
+        }
+        if (cfg.fps > 0) {
+            if (cfg.fps != state.fps) {
+                videoPrepared = false;
+                preparedOrientation = -1;
+                sizeChanged = true;
+            }
+            state.fps = cfg.fps;
+        }
+        if (cfg.bitrateKbps > 0) {
+            state.bitrateKbps = cfg.bitrateKbps;
+        }
+        if (cfg.rtspPort > 0 && cfg.rtspPort != state.rtspPort) {
+            state.rtspPort = cfg.rtspPort;
+            releaseCameraKeepingPreview();
+            sizeChanged = true;
+        }
+        if (cfg.facing != null && !cfg.facing.isEmpty()) {
+            state.facing = "back".equalsIgnoreCase(cfg.facing) ? "back" : "front";
+        }
+        state.rotation = CameraConfig.normalizeRotation(cfg.rotation);
+        state.mirrorHorizontal = cfg.mirrorHorizontal;
+        state.mirrorVertical = cfg.mirrorVertical;
+        state.flash = !state.isFrontFacing() && cfg.flash;
+        state.manual = cfg.manual;
+        state.autoDemand = cfg.autoDemand;
+        state.consumerConnected = cfg.consumerConnected;
+        return sizeChanged;
     }
 
     private boolean applyExtras(Intent intent) {
@@ -407,7 +527,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
         }
         if (newPort > 0 && newPort != state.rtspPort) {
             state.rtspPort = newPort;
-            releaseCamera();
+            releaseCameraKeepingPreview();
             sizeChanged = true;
         }
         if (intent.hasExtra(EXTRA_FACING)) {
@@ -426,7 +546,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
             state.mirrorVertical = intent.getBooleanExtra(EXTRA_MIRROR_V, state.mirrorVertical);
         }
         if (intent.hasExtra(EXTRA_FLASH)) {
-            state.flash = intent.getBooleanExtra(EXTRA_FLASH, state.flash);
+            state.flash = !state.isFrontFacing() && intent.getBooleanExtra(EXTRA_FLASH, state.flash);
         }
         if (intent.hasExtra(EXTRA_MANUAL)) {
             state.manual = intent.getBooleanExtra(EXTRA_MANUAL, state.manual);
@@ -475,7 +595,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
 
     private void startPreviewInternal() {
         RtspServerCamera2 cam = camera;
-        if (cam == null) {
+        if (cam == null || cam.isOnPreview()) {
             return;
         }
         try {
@@ -552,7 +672,9 @@ public class CameraStreamService extends Service implements ConnectChecker {
                 }
             } else if (attachedPreview != null) {
                 ensureCameraCreated(attachedPreview);
-                startPreviewInternal();
+                if (camera != null && !camera.isOnPreview()) {
+                    startPreviewInternal();
+                }
                 state.previewing = true;
                 notifyObserver();
             } else {
@@ -599,7 +721,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
         if ((cam.isStreaming() || cam.isOnPreview()) && cam.getCameraFacing() != targetFacing) {
             try {
                 cam.switchCamera();
-            } catch (CameraOpenException e) {
+            } catch (Exception e) {
                 state.error = "切换镜头失败：" + e.getMessage();
             }
         }
@@ -649,12 +771,17 @@ public class CameraStreamService extends Service implements ConnectChecker {
         }
     }
 
-    private void releaseCamera() {
+    private void releaseCameraKeepingPreview() {
         cancelPendingRestart();
         retriedServerBind = false;
         stopPreviewAndReleaseIfIdle();
         state.streaming = false;
         state.previewing = false;
+    }
+
+    private void releaseCamera() {
+        releaseCameraKeepingPreview();
+        attachedPreview = null;
     }
 
     private void applyGlTransforms() {
@@ -692,17 +819,24 @@ public class CameraStreamService extends Service implements ConnectChecker {
         }
     }
 
-    private void enterForeground() {
+    private boolean enterForeground() {
         if (foregroundActive) {
-            return;
+            return true;
         }
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            foregroundActive = true;
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "进入前台服务失败: " + e.getMessage());
+            foregroundActive = false;
+            return false;
         }
-        foregroundActive = true;
     }
 
     private void exitForeground() {
@@ -728,7 +862,7 @@ public class CameraStreamService extends Service implements ConnectChecker {
         PendingIntent pi = PendingIntent.getActivity(this, 0, launch, flags);
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_nav_screen)
+                .setSmallIcon(R.drawable.ic_nav_camera)
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(getString(R.string.camera_fg_notice))
                 .setOngoing(true)

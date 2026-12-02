@@ -10,7 +10,12 @@ const states = [];
 
 const ws = new WebSocket(url);
 
+let done = false;
+
 function finish(extra) {
+  if (done) return;
+  done = true;
+  clearTimeout(timer);
   const result = {
     url,
     monitor,
@@ -59,7 +64,10 @@ ws.addEventListener('message', (event) => {
   }
 });
 
+ws.addEventListener('close', (event) => {
+  finish({ closed: true, closeCode: event.code, closeReason: event.reason || '' });
+});
+
 ws.addEventListener('error', (event) => {
-  clearTimeout(timer);
   finish({ error: String(event.message ?? 'websocket error') });
 });

@@ -11,8 +11,12 @@ import oshi.hardware.HardwareAbstractionLayer;
 import oshi.hardware.NetworkIF;
 
 import java.lang.management.ManagementFactory;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -44,8 +48,7 @@ public class TelemetryService {
         return t;
     });
 
-    private long lastRecv = -1;
-    private long lastSent = -1;
+    private final Map<String, long[]> lastIfBytes = new HashMap<>();
     private long lastTime = 0;
     /** 睡眠/长时间停顿检测：两次快照间隔超过该值就重建基准 */
     private static final long RESUME_GAP_MS = 5000;
@@ -87,7 +90,7 @@ public class TelemetryService {
 
     public void start() {
         fpsMonitor.start();
-        scheduler.scheduleAtFixedRate(this::tick, 0, intervalMs, TimeUnit.MILLISECONDS);
+        scheduler.scheduleWithFixedDelay(this::tick, 0, Math.max(200L, intervalMs), TimeUnit.MILLISECONDS);
         log.info("硬件状态采集已启动，间隔 {} ms", intervalMs);
     }
 
@@ -120,8 +123,7 @@ public class TelemetryService {
         lastTickAt = now;
         if (resumed) {
             // 睡眠或长时间卡顿：网络计数器、PDH GPU 查询都重新起算
-            lastRecv = -1;
-            lastSent = -1;
+            lastIfBytes.clear();
             lastTime = 0;
             gpu.reset();
             log.info("检测到休眠/长时间停顿，已重置遥测基准");
@@ -202,8 +204,7 @@ public class TelemetryService {
 
     /** @return [上行字节/秒, 下行字节/秒] */
     private double[] networkSpeed() {
-        long recv = 0;
-        long sent = 0;
+        Map<String, long[]> current = new HashMap<>();
         try {
             List<NetworkIF> interfaces = hardware.getNetworkIFs();
             for (NetworkIF nif : interfaces) {
@@ -212,8 +213,10 @@ public class TelemetryService {
                     continue;
                 }
                 nif.updateAttributes();
-                recv += nif.getBytesRecv();
-                sent += nif.getBytesSent();
+                String key = !name.isEmpty() ? name : String.valueOf(nif.getIndex());
+                long r = nif.getBytesRecv();
+                long s = nif.getBytesSent();
+                current.merge(key, new long[]{r, s}, (a, b) -> new long[]{a[0] + b[0], a[1] + b[1]});
             }
         } catch (Exception e) {
             log.debug("网卡采样失败：{}", e.getMessage());
@@ -221,20 +224,40 @@ public class TelemetryService {
         }
 
         long now = System.currentTimeMillis();
-        if (lastTime == 0 || recv < lastRecv || sent < lastSent) {
-            lastRecv = recv;
-            lastSent = sent;
+        if (lastTime == 0 || lastIfBytes.isEmpty()) {
+            lastIfBytes.clear();
+            lastIfBytes.putAll(current);
             lastTime = now;
             return new double[] {0, 0};
         }
-        double seconds = (now - lastTime) / 1000.0;
-        double up = seconds <= 0 ? 0 : (sent - lastSent) / seconds;
-        double down = seconds <= 0 ? 0 : (recv - lastRecv) / seconds;
 
-        lastRecv = recv;
-        lastSent = sent;
+        double seconds = (now - lastTime) / 1000.0;
+        long deltaRecv = 0;
+        long deltaSent = 0;
+        if (seconds > 0) {
+            for (Map.Entry<String, long[]> entry : current.entrySet()) {
+                long[] prev = lastIfBytes.get(entry.getKey());
+                if (prev == null) {
+                    // 新接入的网卡仅建立基准，避免把历史累计字节计入瞬时网速尖峰
+                    continue;
+                }
+                long[] cur = entry.getValue();
+                if (cur[0] >= prev[0]) {
+                    deltaRecv += cur[0] - prev[0];
+                }
+                if (cur[1] >= prev[1]) {
+                    deltaSent += cur[1] - prev[1];
+                }
+            }
+        }
+        Set<String> activeKeys = new HashSet<>(current.keySet());
+        lastIfBytes.keySet().retainAll(activeKeys);
+        lastIfBytes.putAll(current);
         lastTime = now;
-        return new double[] {Math.max(0, up), Math.max(0, down)};
+        if (seconds <= 0) {
+            return new double[] {0, 0};
+        }
+        return new double[] {Math.max(0, deltaSent / seconds), Math.max(0, deltaRecv / seconds)};
     }
 
     private String formatSpeed(double bytesPerSecond) {

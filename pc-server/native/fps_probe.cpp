@@ -59,6 +59,9 @@ struct FrameBucket {
 
     void push(int64_t qpc) {
         std::lock_guard<std::mutex> lock(mu);
+        if (timestamps.size() >= 4096) {
+            timestamps.erase(timestamps.begin(), timestamps.begin() + 2048);
+        }
         timestamps.push_back(qpc);
     }
 
@@ -91,6 +94,7 @@ struct FrameBucket {
 std::atomic<bool> g_running{false};
 std::atomic<uint32_t> g_targetPid{0};
 std::thread g_etwThread;
+std::mutex g_etwMu;
 TRACEHANDLE g_sessionHandle = 0;
 TRACEHANDLE g_traceHandle = INVALID_PROCESSTRACE_HANDLE;
 int64_t g_qpcFreq = 0;
@@ -219,22 +223,20 @@ VOID WINAPI onEtwEvent(PEVENT_RECORD ev) {
 
     if (!isPresent) return;
 
-    LARGE_INTEGER qpc{};
-    QueryPerformanceCounter(&qpc);
-    g_etwScreenBucket.push(qpc.QuadPart);
+    LARGE_INTEGER nowQpc{};
+    QueryPerformanceCounter(&nowQpc);
+    int64_t ts = ev->EventHeader.TimeStamp.QuadPart;
+    int64_t eventQpc = (ts > 0 && g_qpcFreq > 0 && ts <= nowQpc.QuadPart + g_qpcFreq
+            && nowQpc.QuadPart - ts < g_qpcFreq * 5) ? ts : nowQpc.QuadPart;
+    g_etwScreenBucket.push(eventQpc);
 
     uint32_t target = g_targetPid.load(std::memory_order_relaxed);
     if (target != 0 && pid == target) {
-        g_etwAppBucket.push(qpc.QuadPart);
+        g_etwAppBucket.push(eventQpc);
     }
 }
 
-void stopEtwSession() {
-    if (g_traceHandle != INVALID_PROCESSTRACE_HANDLE) {
-        CloseTrace(g_traceHandle);
-        g_traceHandle = INVALID_PROCESSTRACE_HANDLE;
-    }
-
+void controlStopTraceByNameOrHandle(TRACEHANDLE sessionHandle) {
     const size_t propSize = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(SESSION_NAME) + 64;
     std::vector<uint8_t> buf(propSize, 0);
     auto* props = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data());
@@ -242,12 +244,30 @@ void stopEtwSession() {
     props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     std::memcpy(buf.data() + props->LoggerNameOffset, SESSION_NAME, sizeof(SESSION_NAME));
 
-    ControlTraceW(g_sessionHandle, SESSION_NAME, props, EVENT_TRACE_CONTROL_STOP);
-    g_sessionHandle = 0;
+    ControlTraceW(sessionHandle, SESSION_NAME, props, EVENT_TRACE_CONTROL_STOP);
+}
+
+void stopEtwSession() {
+    TRACEHANDLE trace = INVALID_PROCESSTRACE_HANDLE;
+    TRACEHANDLE session = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_etwMu);
+        trace = g_traceHandle;
+        g_traceHandle = INVALID_PROCESSTRACE_HANDLE;
+        session = g_sessionHandle;
+        g_sessionHandle = 0;
+    }
+    if (trace != INVALID_PROCESSTRACE_HANDLE) {
+        CloseTrace(trace);
+    }
+    controlStopTraceByNameOrHandle(session);
 }
 
 void etwWorker() {
     stopEtwSession();
+    if (!g_running.load(std::memory_order_acquire)) {
+        return;
+    }
 
     const size_t propSize = sizeof(EVENT_TRACE_PROPERTIES) + sizeof(SESSION_NAME) + 64;
     std::vector<uint8_t> buf(propSize, 0);
@@ -263,16 +283,26 @@ void etwWorker() {
     props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
     std::memcpy(buf.data() + props->LoggerNameOffset, SESSION_NAME, sizeof(SESSION_NAME));
 
-    ULONG status = StartTraceW(&g_sessionHandle, SESSION_NAME, props);
+    TRACEHANDLE localSession = 0;
+    ULONG status = StartTraceW(&localSession, SESSION_NAME, props);
     if (status != ERROR_SUCCESS) {
         return;
     }
 
-    EnableTraceEx2(g_sessionHandle, &DXGI_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+    {
+        std::lock_guard<std::mutex> lock(g_etwMu);
+        if (!g_running.load(std::memory_order_acquire)) {
+            controlStopTraceByNameOrHandle(localSession);
+            return;
+        }
+        g_sessionHandle = localSession;
+    }
+
+    EnableTraceEx2(localSession, &DXGI_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0, 0, 0, nullptr);
-    EnableTraceEx2(g_sessionHandle, &D3D9_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+    EnableTraceEx2(localSession, &D3D9_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0, 0, 0, nullptr);
-    EnableTraceEx2(g_sessionHandle, &DXGKRNL_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+    EnableTraceEx2(localSession, &DXGKRNL_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                    TRACE_LEVEL_INFORMATION, 0x10, 0, 0, nullptr);
 
     EVENT_TRACE_LOGFILEW logfile{};
@@ -280,13 +310,25 @@ void etwWorker() {
     logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
     logfile.EventRecordCallback = onEtwEvent;
 
-    g_traceHandle = OpenTraceW(&logfile);
-    if (g_traceHandle == INVALID_PROCESSTRACE_HANDLE) {
+    TRACEHANDLE localTrace = OpenTraceW(&logfile);
+    if (localTrace == INVALID_PROCESSTRACE_HANDLE) {
         stopEtwSession();
         return;
     }
 
-    ProcessTrace(&g_traceHandle, 1, nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> lock(g_etwMu);
+        if (!g_running.load(std::memory_order_acquire)) {
+            CloseTrace(localTrace);
+            g_sessionHandle = 0;
+            controlStopTraceByNameOrHandle(localSession);
+            return;
+        }
+        g_traceHandle = localTrace;
+    }
+
+    ProcessTrace(&localTrace, 1, nullptr, nullptr);
+    stopEtwSession();
 }
 
 } // namespace

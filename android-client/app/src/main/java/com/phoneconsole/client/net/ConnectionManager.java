@@ -10,6 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.phoneconsole.client.camera.CameraConfig;
@@ -68,6 +69,10 @@ public class ConnectionManager {
 
         /** PC 端同步有线自动唤醒解锁设置与结果 */
         void onUsbUnlockState(UsbUnlockState state);
+
+        /** PC 端操作（保存解锁设置 / 测试亮屏解锁）的即时反馈 */
+        default void onUsbUnlockResult(UsbUnlockResult result) {
+        }
     }
 
     public static final class UsbUnlockState {
@@ -86,10 +91,33 @@ public class ConnectionManager {
         public boolean needInputPermission;
     }
 
+    public static final class UsbUnlockResult {
+        public String action = "";
+        public boolean ok;
+        public String message = "";
+    }
+
+    /** 解析后的服务端地址与端口 */
+    public static final class EndpointParts {
+        public final String scheme;
+        public final String host;
+        public final int port;
+
+        public EndpointParts(String scheme, String host, int port) {
+            this.scheme = scheme;
+            this.host = host;
+            this.port = port;
+        }
+
+        public String toWsUrl() {
+            return scheme + "://" + host + ":" + port;
+        }
+    }
+
     private static final String TAG = "ConnectionManager";
     private static final String PREFS = "phone_console";
     private static final String KEY_LAN = "lan_endpoint";
-    private static final int DEFAULT_PORT = 8500;
+    public static final int DEFAULT_PORT = 8500;
     private static final long CONNECT_TIMEOUT_MS = 800L;
     private static final long LAN_CONNECT_TIMEOUT_MS = 2500L;
     private static final long RECONNECT_DELAY_MS = 3000L;
@@ -113,7 +141,7 @@ public class ConnectionManager {
     private volatile WebSocket socket;
     private volatile boolean stopped = true;
     private int candidateIndex;
-    private int generation;
+    private volatile int generation;
 
     public ConnectionManager(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -136,6 +164,21 @@ public class ConnectionManager {
             ws.close(1000, "client stop");
         }
         main.removeCallbacksAndMessages(null);
+    }
+
+    /** 永久释放连接池与调度线程池（在 Activity onDestroy 时调用） */
+    public void shutdown() {
+        stop();
+        try {
+            client.dispatcher().executorService().shutdown();
+        } catch (Exception ignored) {
+            // ignore
+        }
+        try {
+            client.connectionPool().evictAll();
+        } catch (Exception ignored) {
+            // ignore
+        }
     }
 
     /** 保存局域网地址，例如 ws://192.168.1.100:8500（后续可改为扫码写入） */
@@ -374,15 +417,111 @@ public class ConnectionManager {
 
     private void buildCandidates() {
         candidates.clear();
-        String loopback = "ws://127.0.0.1:" + DEFAULT_PORT;
-        candidates.add(loopback);
-        String lan = prefs().getString(KEY_LAN, null);
-        if (lan != null) {
-            String trimmed = lan.trim();
+        candidates.addAll(buildCandidateUrls(prefs().getString(KEY_LAN, null), DEFAULT_PORT));
+    }
+
+    /** 构建候选连接地址列表：始终优先本地 ADB 端口转发，再回退到保存的局域网地址 */
+    public static List<String> buildCandidateUrls(@Nullable String lanEndpoint, int defaultPort) {
+        List<String> urls = new ArrayList<>();
+        String loopback = "ws://127.0.0.1:" + defaultPort;
+        urls.add(loopback);
+        if (lanEndpoint != null) {
+            String trimmed = lanEndpoint.trim();
             if (!trimmed.isEmpty() && !loopback.equals(trimmed)) {
-                candidates.add(trimmed);
+                urls.add(trimmed);
             }
         }
+        return urls;
+    }
+
+    /** 解析手动输入或扫码得到的地址与端口；若 host 内已带 :port 则自动拆分 */
+    @Nullable
+    public static EndpointParts parseEndpoint(@Nullable String rawHostOrUrl, @Nullable String rawPort, int defaultPort) {
+        if (rawHostOrUrl == null) {
+            return null;
+        }
+        String text = rawHostOrUrl.trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        String scheme = "ws";
+        if (text.regionMatches(true, 0, "wss://", 0, 6)) {
+            scheme = "wss";
+            text = text.substring(6);
+        } else if (text.regionMatches(true, 0, "ws://", 0, 5)) {
+            text = text.substring(5);
+        } else if (text.contains("://")) {
+            return null;
+        }
+        int cut = text.length();
+        int slash = text.indexOf('/');
+        if (slash >= 0) cut = Math.min(cut, slash);
+        int q = text.indexOf('?');
+        if (q >= 0) cut = Math.min(cut, q);
+        int hash = text.indexOf('#');
+        if (hash >= 0) cut = Math.min(cut, hash);
+        String body = text.substring(0, cut).trim();
+        if (body.isEmpty() || body.matches(".*\\s+.*")) {
+            return null;
+        }
+
+        String host = body;
+        String embeddedPort = null;
+        if (body.startsWith("[")) {
+            int close = body.indexOf(']');
+            if (close <= 1) {
+                return null;
+            }
+            host = body.substring(0, close + 1);
+            String rest = body.substring(close + 1);
+            if (!rest.isEmpty()) {
+                if (!rest.startsWith(":")) {
+                    return null;
+                }
+                embeddedPort = rest.substring(1);
+            }
+        } else {
+            int firstColon = body.indexOf(':');
+            int lastColon = body.lastIndexOf(':');
+            if (firstColon >= 0) {
+                if (firstColon != lastColon) {
+                    // 未加方括号的裸 IPv6 无法安全拆分端口
+                    return null;
+                }
+                host = body.substring(0, firstColon);
+                embeddedPort = body.substring(firstColon + 1);
+            }
+        }
+        if (host.isEmpty() || host.matches(".*\\s+.*")) {
+            return null;
+        }
+
+        String portCandidate = embeddedPort != null && !embeddedPort.isEmpty()
+                ? embeddedPort
+                : (rawPort == null ? "" : rawPort.trim());
+        int port;
+        if (portCandidate.isEmpty()) {
+            port = defaultPort;
+        } else {
+            if (!portCandidate.matches("\\d+")) {
+                return null;
+            }
+            try {
+                port = Integer.parseInt(portCandidate);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (port < 1 || port > 65535) {
+            return null;
+        }
+        return new EndpointParts(scheme, host, port);
+    }
+
+    @NonNull
+    public static String normalizeEndpoint(@Nullable String raw, int defaultPort) {
+        EndpointParts parts = parseEndpoint(raw, null, defaultPort);
+        return parts == null ? "" : parts.toWsUrl();
     }
 
     private void connectNext() {
@@ -390,7 +529,11 @@ public class ConnectionManager {
             return;
         }
         if (candidateIndex >= candidates.size()) {
-            main.post(() -> listener.onConnectionChanged(false, "-", "未连接"));
+            main.post(() -> {
+                if (!stopped) {
+                    listener.onConnectionChanged(false, "-", "未连接");
+                }
+            });
             main.postDelayed(this::restart, RECONNECT_DELAY_MS);
             return;
         }
@@ -413,27 +556,38 @@ public class ConnectionManager {
             main.post(ConnectionManager.this::connectNext);
             return;
         }
-        OkHttpClient wsClient = "USB".equals(modeOf(url)) ? client : lanClient;
+        OkHttpClient wsClient = "ADB".equals(modeOf(url)) ? client : lanClient;
         wsClient.newWebSocket(request, new WebSocketListener() {
             @Override
             public void onOpen(@NonNull WebSocket webSocket, @NonNull Response response) {
-                if (gen != generation) {
+                if (gen != generation || stopped) {
                     webSocket.close(1000, "stale");
                     return;
                 }
                 socket = webSocket;
+                JsonObject hello = new JsonObject();
+                hello.addProperty("type", "client_hello");
+                hello.addProperty("client", "android");
+                webSocket.send(hello.toString());
                 Log.i(TAG, "已连接 " + url);
-                main.post(() -> listener.onConnectionChanged(true, modeOf(url), url));
+                main.post(() -> {
+                    if (gen == generation && !stopped) {
+                        listener.onConnectionChanged(true, modeOf(url), url);
+                    }
+                });
             }
 
             @Override
             public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
-                dispatch(text);
+                if (gen != generation || stopped) {
+                    return;
+                }
+                dispatch(text, gen);
             }
 
             @Override
             public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
-                if (gen != generation) {
+                if (gen != generation || stopped) {
                     return;
                 }
                 listener.onScreenFrame(bytes.toByteArray());
@@ -447,57 +601,91 @@ public class ConnectionManager {
             @Override
             public void onFailure(@NonNull WebSocket webSocket, @NonNull Throwable t,
                                   @Nullable Response response) {
-                if (gen != generation) {
+                if (gen != generation || stopped) {
                     return;
                 }
                 Log.d(TAG, "连接失败 " + url + "：" + t.getMessage());
                 if (socket == webSocket) {
                     socket = null;
                 }
-                main.post(ConnectionManager.this::connectNext);
+                main.post(() -> {
+                    if (gen == generation && !stopped) {
+                        connectNext();
+                    }
+                });
             }
 
             @Override
             public void onClosed(@NonNull WebSocket webSocket, int code, @NonNull String reason) {
-                if (gen != generation) {
+                if (gen != generation || stopped) {
                     return;
                 }
-                socket = null;
+                if (socket == webSocket) {
+                    socket = null;
+                }
                 main.post(() -> {
-                    listener.onConnectionChanged(false, "-", "连接断开");
-                    restart();
+                    if (gen == generation && !stopped) {
+                        listener.onConnectionChanged(false, "-", "连接断开");
+                        restart();
+                    }
                 });
             }
         });
     }
 
-    private String modeOf(String url) {
-        return url.contains("127.0.0.1") || url.contains("localhost") ? "ADB" : "Wi-Fi";
+    public static String modeOf(@Nullable String url) {
+        if (url == null) {
+            return "Wi-Fi";
+        }
+        return url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]")
+                ? "ADB" : "Wi-Fi";
     }
 
-    private void dispatch(String text) {
+    private void dispatch(String text, int gen) {
+        dispatchTextMessage(text, gson, new DispatchTarget() {
+            @Override
+            public void post(Runnable r) {
+                main.post(() -> {
+                    if (gen == generation && !stopped) {
+                        r.run();
+                    }
+                });
+            }
+        }, listener);
+    }
+
+    interface DispatchTarget {
+        void post(Runnable r);
+    }
+
+    /** 纯 Java 消息解析分发（可由单元测试直接驱动） */
+    static void dispatchTextMessage(String text, Gson gson, DispatchTarget target, Listener listener) {
         try {
-            JsonObject obj = JsonParser.parseString(text).getAsJsonObject();
+            JsonElement parsed = JsonParser.parseString(text);
+            if (!parsed.isJsonObject()) {
+                return;
+            }
+            JsonObject obj = parsed.getAsJsonObject();
             String type = strOf(obj, "type", "");
             switch (type) {
                 case "layout_sync": {
                     LayoutMessage layout = gson.fromJson(obj, LayoutMessage.class);
-                    main.post(() -> listener.onLayout(layout));
+                    target.post(() -> listener.onLayout(layout));
                     break;
                 }
                 case "telemetry": {
                     TelemetryMessage telemetry = gson.fromJson(obj, TelemetryMessage.class);
-                    main.post(() -> listener.onTelemetry(telemetry));
+                    target.post(() -> listener.onTelemetry(telemetry));
                     break;
                 }
                 case "button_state": {
                     ButtonStateMessage state = gson.fromJson(obj, ButtonStateMessage.class);
-                    main.post(() -> listener.onButtonState(state));
+                    target.post(() -> listener.onButtonState(state));
                     break;
                 }
                 case "session": {
                     SessionMessage session = gson.fromJson(obj, SessionMessage.class);
-                    main.post(() -> listener.onSession(session));
+                    target.post(() -> listener.onSession(session));
                     break;
                 }
                 case "screen_state": {
@@ -506,7 +694,7 @@ public class ConnectionManager {
                         state = new ScreenStateMessage();
                     }
                     final ScreenStateMessage payload = state;
-                    main.post(() -> listener.onScreenState(payload));
+                    target.post(() -> listener.onScreenState(payload));
                     break;
                 }
                 case "screen_stats": {
@@ -515,16 +703,16 @@ public class ConnectionManager {
                     int width = intOf(obj, "width", 0);
                     int height = intOf(obj, "height", 0);
                     int fps = intOf(obj, "fps", 0);
-                    main.post(() -> listener.onScreenStats(actualFps, kbps, width, height, fps));
+                    target.post(() -> listener.onScreenStats(actualFps, kbps, width, height, fps));
                     break;
                 }
                 case "screen_devices": {
                     ScreenDevicesMessage devices = gson.fromJson(obj, ScreenDevicesMessage.class);
-                    main.post(() -> listener.onScreenDevices(devices));
+                    target.post(() -> listener.onScreenDevices(devices));
                     break;
                 }
                 case "camera_control": {
-                    main.post(() -> listener.onCameraControl(obj));
+                    target.post(() -> listener.onCameraControl(obj));
                     break;
                 }
                 case "usb_unlock_state": {
@@ -540,10 +728,17 @@ public class ConnectionManager {
                     state.wirelessMdnsAutoDiscover = boolOf(obj, "wirelessMdnsAutoDiscover", true);
                     state.wirelessConnected = boolOf(obj, "wirelessConnected", false);
                     state.lastResult = strOf(obj, "lastResult", "");
-                    state.lastRunAt = obj.has("lastRunAt") && !obj.get("lastRunAt").isJsonNull()
-                            ? obj.get("lastRunAt").getAsLong() : 0L;
+                    state.lastRunAt = longOf(obj, "lastRunAt", 0L);
                     state.needInputPermission = boolOf(obj, "needInputPermission", false);
-                    main.post(() -> listener.onUsbUnlockState(state));
+                    target.post(() -> listener.onUsbUnlockState(state));
+                    break;
+                }
+                case "usb_unlock_result": {
+                    UsbUnlockResult result = new UsbUnlockResult();
+                    result.action = strOf(obj, "action", "");
+                    result.ok = boolOf(obj, "ok", false);
+                    result.message = strOf(obj, "message", "");
+                    target.post(() -> listener.onUsbUnlockResult(result));
                     break;
                 }
                 default:
@@ -556,18 +751,48 @@ public class ConnectionManager {
     }
 
     private static String strOf(JsonObject obj, String key, String fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : fallback;
+        JsonElement el = obj.get(key);
+        return el != null && el.isJsonPrimitive() ? el.getAsString() : fallback;
     }
 
     private static int intOf(JsonObject obj, String key, int fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : fallback;
+        JsonElement el = obj.get(key);
+        if (el == null || !el.isJsonPrimitive()) {
+            return fallback;
+        }
+        try {
+            return el.getAsInt();
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static long longOf(JsonObject obj, String key, long fallback) {
+        JsonElement el = obj.get(key);
+        if (el == null || !el.isJsonPrimitive()) {
+            return fallback;
+        }
+        try {
+            return el.getAsLong();
+        } catch (Exception e) {
+            return fallback;
+        }
     }
 
     private static double doubleOf(JsonObject obj, String key, double fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsDouble() : fallback;
+        JsonElement el = obj.get(key);
+        if (el == null || !el.isJsonPrimitive()) {
+            return fallback;
+        }
+        try {
+            return el.getAsDouble();
+        } catch (Exception e) {
+            return fallback;
+        }
     }
 
     private static boolean boolOf(JsonObject obj, String key, boolean fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsBoolean() : fallback;
+        JsonElement el = obj.get(key);
+        return el != null && el.isJsonPrimitive() ? el.getAsBoolean() : fallback;
     }
 }

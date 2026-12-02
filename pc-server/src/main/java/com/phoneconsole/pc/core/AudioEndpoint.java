@@ -4,8 +4,10 @@ import com.sun.jna.Function;
 import com.sun.jna.Native;
 import com.sun.jna.Platform;
 import com.sun.jna.Pointer;
+import com.sun.jna.platform.win32.COM.COMUtils;
 import com.sun.jna.platform.win32.Guid;
 import com.sun.jna.platform.win32.Ole32;
+import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.ptr.FloatByReference;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
@@ -172,8 +174,11 @@ public class AudioEndpoint {
         try {
             comInit();
             PointerByReference enumeratorRef = new PointerByReference();
-            Ole32.INSTANCE.CoCreateInstance(new Guid.CLSID(CLSID_MM_DEVICE_ENUMERATOR), null,
+            WinNT.HRESULT hr = Ole32.INSTANCE.CoCreateInstance(new Guid.CLSID(CLSID_MM_DEVICE_ENUMERATOR), null,
                     CLSCTX_ALL, new Guid.IID(IID_IMM_DEVICE_ENUMERATOR), enumeratorRef);
+            if (COMUtils.FAILED(hr)) {
+                return;
+            }
             enumerator = enumeratorRef.getValue();
             if (enumerator == null) {
                 return;

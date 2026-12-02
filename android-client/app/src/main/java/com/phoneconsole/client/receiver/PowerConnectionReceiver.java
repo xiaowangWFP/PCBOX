@@ -63,9 +63,13 @@ public class PowerConnectionReceiver extends BroadcastReceiver {
             return;
         }
         try {
+            if (powerManager.isInteractive()) {
+                return;
+            }
             PowerManager.WakeLock wakeLock = powerManager.newWakeLock(
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
                     "phoneconsole:power-connected");
+            wakeLock.setReferenceCounted(false);
             wakeLock.acquire(3000);
         } catch (Exception e) {
             Log.w(TAG, "唤醒屏幕失败：" + e.getMessage());

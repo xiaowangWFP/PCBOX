@@ -187,6 +187,52 @@ class AdbAutoUnlockServiceTest {
         }
     }
 
+    @Test
+    void triggerNowReturnsFalseWhenStillLockedOrProbeFails() {
+        AdbPortForwarder adbLocked = new AdbPortForwarder(defaultNet(), 8500, 0, cmd -> {
+            if (cmd.length == 3 && "devices".equals(cmd[1])) {
+                return new AdbPortForwarder.Result(0,
+                        "List of devices attached\nUSB123      device transport_id:1", false);
+            }
+            if (cmd.length >= 5 && "shell".equals(cmd[3])) {
+                if (cmd[4].startsWith("dumpsys power")) {
+                    return new AdbPortForwarder.Result(0, "mWakefulness=Awake\nshowing=true", false);
+                }
+                return new AdbPortForwarder.Result(0, "", false);
+            }
+            return new AdbPortForwarder.Result(0, "", false);
+        });
+        AppConfig.AutoUnlock cfg = new AppConfig.AutoUnlock();
+        cfg.password = "wrong";
+        cfg.launchApp = false;
+        AdbAutoUnlockService svcLocked = new AdbAutoUnlockService(adbLocked, () -> cfg);
+        try {
+            Map<String, Object> res = svcLocked.triggerNow("wired");
+            assertEquals(false, res.get("ok"), "仍处于锁屏态时 ok 必须为 false");
+        } finally {
+            svcLocked.stop();
+        }
+
+        AdbPortForwarder adbFail = new AdbPortForwarder(defaultNet(), 8500, 0, cmd -> {
+            if (cmd.length == 3 && "devices".equals(cmd[1])) {
+                return new AdbPortForwarder.Result(0,
+                        "List of devices attached\nUSB123      device transport_id:1", false);
+            }
+            if (cmd.length >= 5 && "shell".equals(cmd[3])) {
+                return new AdbPortForwarder.Result(1, "error: device offline", false);
+            }
+            return new AdbPortForwarder.Result(0, "", false);
+        });
+        AdbAutoUnlockService svcFail = new AdbAutoUnlockService(adbFail, () -> cfg);
+        try {
+            Map<String, Object> res = svcFail.triggerNow("wired");
+            assertEquals(false, res.get("ok"), "ADB 探测失败时 ok 必须为 false");
+            assertEquals(null, AdbAutoUnlockService.buildComponentName("com.foo;rm", "MainActivity"));
+        } finally {
+            svcFail.stop();
+        }
+    }
+
     private static AdbPortForwarder.Device device(String serial, boolean wireless) {
         AdbPortForwarder.Device d = new AdbPortForwarder.Device();
         d.serial = serial;

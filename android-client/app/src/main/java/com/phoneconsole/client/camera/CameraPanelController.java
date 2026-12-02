@@ -6,6 +6,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.IBinder;
 import android.view.SurfaceHolder;
 import android.view.View;
@@ -14,6 +16,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 import com.google.gson.JsonObject;
 import com.pedro.encoder.utils.gl.AspectRatioMode;
@@ -31,6 +34,7 @@ import com.phoneconsole.client.ui.ThemeManager;
 public final class CameraPanelController implements CameraStreamService.StateObserver {
 
     public static final int REQ_CAMERA = 4102;
+    public static final int REQ_NOTIFICATIONS = 4103;
 
     private final Activity activity;
     private final ConnectionManager connection;
@@ -39,9 +43,12 @@ public final class CameraPanelController implements CameraStreamService.StateObs
     private boolean bound;
     private CameraConfig lastState = new CameraConfig();
     private CameraConfig pendingStartConfig;
+    private boolean pendingStartForce;
     private boolean pageVisible;
+    private boolean appForeground = true;
     private boolean surfaceReady;
     private boolean promptedPermissionOnTab;
+    private boolean promptedNotificationPerm;
 
     private ThemeManager.AppTheme activeTheme = ThemeManager.AppTheme.OLED;
 
@@ -154,6 +161,9 @@ public final class CameraPanelController implements CameraStreamService.StateObs
                     return;
                 }
                 boolean willStart = !lastState.streaming;
+                if (willStart) {
+                    requestNotificationPermissionIfNeeded();
+                }
                 if (service != null) {
                     service.toggleManualStream();
                 } else {
@@ -163,7 +173,9 @@ public final class CameraPanelController implements CameraStreamService.StateObs
                             willStart ? CameraStreamService.ACTION_START_STREAM : CameraStreamService.ACTION_STOP_STREAM,
                             next, willStart);
                 }
-                connection.sendCameraRequest(willStart ? "start" : "stop", lastState);
+                CameraConfig reqState = lastState.copy();
+                reqState.manual = willStart;
+                connection.sendCameraRequest(willStart ? "start" : "stop", reqState);
             });
         }
 
@@ -241,6 +253,10 @@ public final class CameraPanelController implements CameraStreamService.StateObs
         renderUi();
     }
 
+    public void setAppForeground(boolean foreground) {
+        this.appForeground = foreground;
+    }
+
     public void setPageVisible(boolean visible) {
         this.pageVisible = visible;
         syncPermissionOverlay();
@@ -313,6 +329,7 @@ public final class CameraPanelController implements CameraStreamService.StateObs
         if ("start".equals(action)) {
             if (!CameraStreamService.hasCameraPermission(activity)) {
                 pendingStartConfig = target;
+                pendingStartForce = force;
                 lastState.permissionGranted = false;
                 lastState.error = activity.getString(R.string.camera_permission_denied);
                 connection.sendCameraState(lastState);
@@ -320,14 +337,35 @@ public final class CameraPanelController implements CameraStreamService.StateObs
                 return;
             }
             target.manual = lastState.manual;
-            CameraStreamService.startCommand(activity, CameraStreamService.ACTION_START_STREAM, target, force);
+            if (!appForeground && (service == null || !lastState.streaming)) {
+                lastState.streaming = false;
+                lastState.error = "请切回手机控制台前台以启用虚拟摄像头";
+                renderUi();
+                connection.sendCameraState(lastState);
+                return;
+            }
+            boolean started = CameraStreamService.startCommand(
+                    activity, CameraStreamService.ACTION_START_STREAM, target, force);
+            if (!started) {
+                lastState.streaming = false;
+                lastState.error = "未能启动摄像头推流，请重试";
+                renderUi();
+                connection.sendCameraState(lastState);
+            }
         } else if ("stop".equals(action)) {
             target.manual = false;
-            CameraStreamService.startCommand(activity, CameraStreamService.ACTION_STOP_STREAM, target);
+            if (service != null) {
+                service.stopStream();
+            } else if (lastState.streaming) {
+                CameraStreamService.startCommand(activity, CameraStreamService.ACTION_STOP_STREAM, target);
+            } else {
+                lastState = target;
+                renderUi();
+            }
         } else {
             lastState = target;
             if (service != null) {
-                CameraStreamService.startCommand(activity, CameraStreamService.ACTION_UPDATE_CONFIG, target);
+                service.updateConfigFromServer(target);
             } else {
                 renderUi();
             }
@@ -345,6 +383,7 @@ public final class CameraPanelController implements CameraStreamService.StateObs
         syncPermissionOverlay();
         if (!granted) {
             pendingStartConfig = null;
+            pendingStartForce = false;
             lastState.error = activity.getString(R.string.camera_permission_denied);
             connection.sendCameraState(lastState);
             renderUi();
@@ -355,8 +394,10 @@ public final class CameraPanelController implements CameraStreamService.StateObs
         connection.sendCameraState(lastState);
         if (pendingStartConfig != null) {
             CameraConfig target = pendingStartConfig;
+            boolean force = pendingStartForce;
             pendingStartConfig = null;
-            CameraStreamService.startCommand(activity, CameraStreamService.ACTION_START_STREAM, target);
+            pendingStartForce = false;
+            CameraStreamService.startCommand(activity, CameraStreamService.ACTION_START_STREAM, target, force);
         }
         attachPreviewIfReady();
         renderUi();
@@ -368,16 +409,19 @@ public final class CameraPanelController implements CameraStreamService.StateObs
             return;
         }
         lastState = state;
-        activity.runOnUiThread(this::renderUi);
+        if (!activity.isFinishing() && !activity.isDestroyed()) {
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) {
+                    renderUi();
+                }
+            });
+        }
         connection.sendCameraState(state);
     }
 
     public void destroy() {
         if (service != null) {
-            service.setObserver(null);
-            if (lastState.streaming) {
-                service.stopStream();
-            }
+            service.onUiDestroy(previewView, lastState.streaming);
         }
         if (bound) {
             try {
@@ -388,10 +432,24 @@ public final class CameraPanelController implements CameraStreamService.StateObs
             bound = false;
         }
         service = null;
+        previewView = null;
+        previewFrame = null;
     }
 
     private void requestCameraPermission() {
         ActivityCompat.requestPermissions(activity, new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (promptedNotificationPerm || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            promptedNotificationPerm = true;
+            ActivityCompat.requestPermissions(activity,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+        }
     }
 
     private void syncPermissionOverlay() {
@@ -412,6 +470,9 @@ public final class CameraPanelController implements CameraStreamService.StateObs
     }
 
     private void renderUi() {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
         String facing = lastState.isFrontFacing() ? "前摄" : "后摄";
         if (statusDot != null) {
             statusDot.setBackground(ThemeManager.circle(activity,
@@ -467,14 +528,21 @@ public final class CameraPanelController implements CameraStreamService.StateObs
     }
 
     private static String strOf(JsonObject obj, String key, String fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : fallback;
+        return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsString() : fallback;
     }
 
     private static int intOf(JsonObject obj, String key, int fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsInt() : fallback;
+        if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) {
+            return fallback;
+        }
+        try {
+            return obj.get(key).getAsInt();
+        } catch (Exception e) {
+            return fallback;
+        }
     }
 
     private static boolean boolOf(JsonObject obj, String key, boolean fallback) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsBoolean() : fallback;
+        return obj.has(key) && obj.get(key).isJsonPrimitive() ? obj.get(key).getAsBoolean() : fallback;
     }
 }

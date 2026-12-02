@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -39,7 +40,7 @@ class ConfigStoreTest {
                     {
                       "id": "default_page",
                       "title": "默认",
-                      "grid": { "columns": 4 },
+                      "grid": { "cols": 4 },
                       "buttons": []
                     }
                   ]
@@ -49,6 +50,7 @@ class ConfigStoreTest {
         assertTrue(parsed.autoUnlock.wirelessEnabled);
         assertEquals("10.26.3.135:33007", parsed.autoUnlock.wirelessEndpoint);
         assertTrue(parsed.autoUnlock.wirelessMdnsAutoDiscover);
+        assertEquals(4, parsed.pages.get(0).grid.cols);
     }
 
     @Test
@@ -68,7 +70,7 @@ class ConfigStoreTest {
                         "wirelessEndpoint": "%s"
                       },
                       "pages": [
-                        { "id": "default_page", "grid": { "columns": 4 }, "buttons": [] }
+                        { "id": "default_page", "grid": { "cols": 4 }, "buttons": [] }
                       ]
                     }
                     """.formatted(endpoint);
@@ -76,6 +78,72 @@ class ConfigStoreTest {
                     "应当拒绝非法无线地址: " + endpoint);
             assertTrue(ex.getMessage().contains("wirelessEndpoint"), ex.getMessage());
         }
+    }
+
+    @Test
+    void parseRejectsDuplicatePortsNullEntriesUnsafePackageAndBadActions() {
+        String samePort = """
+                {
+                  "network": { "wsPort": 8500, "httpPort": 8500 },
+                  "pages": [{ "id": "p1", "buttons": [] }]
+                }
+                """;
+        assertThrows(IOException.class, () -> ConfigStore.parse(samePort));
+
+        String nullButton = """
+                {
+                  "pages": [{ "id": "p1", "buttons": [null] }]
+                }
+                """;
+        assertThrows(IOException.class, () -> ConfigStore.parse(nullButton));
+
+        String badPackage = """
+                {
+                  "autoUnlock": { "packageName": "com.foo;rm -rf /" },
+                  "pages": [{ "id": "p1", "buttons": [] }]
+                }
+                """;
+        assertThrows(IOException.class, () -> ConfigStore.parse(badPackage));
+
+        String badUrl = """
+                {
+                  "pages": [{
+                    "id": "p1",
+                    "buttons": [{
+                      "id": "b1",
+                      "action": { "type": "url", "target": "file:///C:/Windows/win.ini" }
+                    }]
+                  }]
+                }
+                """;
+        assertThrows(IOException.class, () -> ConfigStore.parse(badUrl));
+
+        String badHotkey = """
+                {
+                  "pages": [{
+                    "id": "p1",
+                    "buttons": [{
+                      "id": "b1",
+                      "action": { "type": "hotkey", "keys": ["ctrl", "nonexistent_key"] }
+                    }]
+                  }]
+                }
+                """;
+        assertThrows(IOException.class, () -> ConfigStore.parse(badHotkey));
+    }
+
+    @Test
+    void redactedJsonMasksPasswordAndSaveIsAtomic(@TempDir Path tempDir) throws IOException {
+        AppConfig cfg = ConfigStore.loadOrCreate(tempDir.resolve("nested/config.json"));
+        cfg.autoUnlock.password = "200484";
+        String redacted = ConfigStore.toRedactedJson(cfg);
+        assertFalse(redacted.contains("200484"));
+        assertTrue(redacted.contains(ConfigStore.PASSWORD_MASK));
+        assertEquals("200484", cfg.autoUnlock.password);
+
+        Path target = tempDir.resolve("nested/config.json");
+        ConfigStore.save(target, cfg);
+        assertTrue(Files.readString(target).contains("200484"));
     }
 
     @Test

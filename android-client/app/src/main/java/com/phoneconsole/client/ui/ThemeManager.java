@@ -277,11 +277,42 @@ public final class ThemeManager {
     public static void styleProgressBar(@NonNull ProgressBar bar, @NonNull AppTheme theme) {
         Context ctx = bar.getContext();
         GradientDrawable bg = roundRect(ctx, theme.cardAltBg, Color.TRANSPARENT, 4f);
-        GradientDrawable fg = roundRect(ctx, theme.accent, Color.TRANSPARENT, 4f);
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(theme.cardAltBg));
         bar.setProgressTintList(ColorStateList.valueOf(theme.accent));
         if (bar.getProgressDrawable() instanceof LayerDrawable) {
             ViewCompat.setBackground(bar, bg);
+        }
+    }
+
+    public static void styleAlertDialog(@NonNull android.app.AlertDialog dialog, @NonNull AppTheme theme) {
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(
+                    roundRect(dialog.getContext(), theme.cardBg, theme.border, theme.cardRadiusDp));
+        }
+        int titleId = dialog.getContext().getResources().getIdentifier("alertTitle", "id", "android");
+        if (titleId != 0) {
+            View titleView = dialog.findViewById(titleId);
+            if (titleView instanceof TextView) {
+                ((TextView) titleView).setTextColor(theme.textPrimary);
+                applyHeaderTypeface((TextView) titleView, theme, true);
+            }
+        }
+        int msgId = android.R.id.message;
+        View msgView = dialog.findViewById(msgId);
+        if (msgView instanceof TextView) {
+            ((TextView) msgView).setTextColor(theme.textSecondary);
+        }
+        android.widget.Button pos = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+        if (pos != null) {
+            pos.setTextColor(theme.accent);
+        }
+        android.widget.Button neg = dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE);
+        if (neg != null) {
+            neg.setTextColor(theme.textSecondary);
+        }
+        android.widget.Button neu = dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL);
+        if (neu != null) {
+            neu.setTextColor(theme.textSecondary);
         }
     }
 

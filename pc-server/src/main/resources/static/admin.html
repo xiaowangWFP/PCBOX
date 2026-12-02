@@ -47,6 +47,7 @@
     header {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 14px;
       margin-bottom: 22px;
     }
@@ -109,10 +110,32 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .stats.cols-4 {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
     @media (max-width: 900px) {
 
       .grid.cols-3,
       .grid.cols-2 {
+        grid-template-columns: 1fr;
+      }
+
+      .stats.cols-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 600px) {
+
+      .stats,
+      .stats.cols-4 {
         grid-template-columns: 1fr;
       }
     }
@@ -132,6 +155,7 @@
       letter-spacing: .4px;
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 8px;
     }
 
@@ -142,12 +166,6 @@
       border: 1px solid var(--line);
       border-radius: 6px;
       padding: 1px 6px;
-    }
-
-    .stats {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
     }
 
     .stat {
@@ -216,7 +234,25 @@
     .between {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
+    }
+
+    .input-mono {
+      flex: 1 1 230px;
+      min-width: 0;
+      max-width: 100%;
+      background: #0d1117;
+      color: var(--text);
+      border: 1px solid var(--line-strong);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-family: ui-monospace, Consolas, monospace;
+    }
+
+    select {
+      max-width: 100%;
     }
 
     .between .spacer {
@@ -462,7 +498,7 @@
 
     <section class="card" style="margin-bottom:16px;">
       <h2>手机虚拟摄像头 <span class="tag" id="camDriverTag">DirectShow Softcam</span></h2>
-      <div class="stats" style="grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom:12px;">
+      <div class="stats cols-4" style="margin-bottom:12px;">
         <div class="stat">
           <div class="k">系统驱动状态</div>
           <div class="v small" id="camDriverState">--</div>
@@ -518,24 +554,21 @@
           <option value="on_connect">启动或每次设备接入时触发</option>
           <option value="on_startup">仅 PC 服务端启动首次发现时触发</option>
         </select>
-        <input id="inpUnlockPwd" type="password" autocomplete="off" placeholder="锁屏密码（留空表示不修改或无密码）"
-          style="min-width:250px; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
+        <input id="inpUnlockPwd" class="input-mono" type="password" autocomplete="off" placeholder="锁屏密码（留空表示不修改或无密码）" />
         <button id="btnUnlockTogglePwd" type="button">显示</button>
         <button id="btnUnlockClearPwd" type="button">清空密码</button>
         <span class="path" id="unlockPwdHint">未设置密码</span>
       </div>
       <div style="border-top:1px solid var(--line); margin:10px 0 12px; padding-top:12px;">
         <div class="row" style="margin-bottom:10px;">
-          <input id="inpWirelessEndpoint" type="text" autocomplete="off" placeholder="无线调试 IP:端口（如 10.26.3.135:33007）"
-            style="min-width:260px; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
+          <input id="inpWirelessEndpoint" class="input-mono" type="text" autocomplete="off" placeholder="无线调试 IP:端口（如 10.26.3.135:33007）" />
           <button id="btnWirelessConnect" type="button">连接无线 ADB</button>
           <button id="btnWirelessDisconnect" type="button">断开无线</button>
         </div>
         <div class="row" style="margin-bottom:10px;">
-          <input id="inpPairEndpoint" type="text" autocomplete="off" placeholder="首次配对 IP:配对端口（手机「使用配对码配对设备」）"
-            style="min-width:290px; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
+          <input id="inpPairEndpoint" class="input-mono" type="text" autocomplete="off" placeholder="首次配对 IP:配对端口（手机「使用配对码配对设备」）" />
           <input id="inpPairCode" type="text" autocomplete="off" maxlength="12" placeholder="6位配对码"
-            style="width:120px; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
+            style="width:120px; max-width:100%; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
           <button id="btnWirelessPair" type="button">无线配对 (adb pair)</button>
         </div>
       </div>
@@ -560,7 +593,7 @@
       </div>
       <textarea id="configEditor" spellcheck="false"></textarea>
       <div class="msg" id="configMsg"></div>
-      <div class="hint">保存前会校验 JSON 与字段范围；校验失败不会写入文件，运行中的旧配置保持不变。端口 / adb 路径 / 轮询间隔改动需重启服务生效。</div>
+      <div class="hint">保存前会校验 JSON 与字段范围；校验失败不会写入文件，运行中的旧配置保持不变。端口 / adb 路径 / 轮询间隔改动需重启服务生效；密码字段已脱敏显示为 <code>"********"</code>（保持不变即保留原密码，设为空字符串 <code>""</code> 可清空）。</div>
     </section>
 
     <div class="grid cols-2">
@@ -599,8 +632,7 @@
               全局启动快捷键（无需打开网页或 CMD 黑框，桌面按快捷键即可静默后台启动；若已在运行则直接打开控制台）：
             </div>
             <div class="row" style="margin-bottom:8px;">
-              <input id="inpShortcutHotkey" type="text" autocomplete="off" placeholder="点击后按组合键，如 Ctrl+Alt+P"
-                style="flex:1; min-width:210px; background:#0d1117; color:var(--text); border:1px solid var(--line-strong); border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace, Consolas, monospace;" />
+              <input id="inpShortcutHotkey" class="input-mono" type="text" autocomplete="off" placeholder="点击后按组合键，如 Ctrl+Alt+P" />
               <button id="btnShortcutPreset" type="button">填入 Ctrl+Alt+P</button>
             </div>
             <div class="row" style="margin-bottom:8px;">
@@ -648,17 +680,52 @@
         configDirty: false,
         pollSec: 10,
         shortcutEdited: false,
+        unlockDirty: false,
+        pollingStatus: false,
+        pollingLogs: false,
+        pollingConnect: false,
+        logClearEpoch: 0,
+        cameraMsgLockUntil: 0,
+        lastCameraError: '',
+        unlockPinned: false,
+        unlockPinTimer: null,
+        restarting: false,
       };
 
       async function api(path, options) {
-        const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, options || {}));
-        const text = await res.text();
-        let data = null;
-        try { data = text ? JSON.parse(text) : null; } catch (e) { data = { ok: false, error: text }; }
-        if (!res.ok && (!data || data.ok !== false)) {
-          return { ok: false, error: 'HTTP ' + res.status };
+        const opts = Object.assign({}, options || {});
+        const headers = Object.assign({}, opts.headers || {});
+        if (opts.body != null && !headers['Content-Type']) {
+          headers['Content-Type'] = 'application/json';
         }
-        return data || { ok: false, error: '空响应' };
+        opts.headers = headers;
+
+        const timeoutMs = opts.timeoutMs || 8000;
+        delete opts.timeoutMs;
+        let timer = null;
+        let controller = null;
+        if (typeof AbortController !== 'undefined' && !opts.signal) {
+          controller = new AbortController();
+          opts.signal = controller.signal;
+          timer = setTimeout(() => controller.abort(), timeoutMs);
+        }
+        try {
+          const res = await fetch(path, opts);
+          const text = await res.text();
+          let data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (e) { data = { ok: false, error: text }; }
+          if (!res.ok && (!data || data.ok !== false)) {
+            return { ok: false, error: 'HTTP ' + res.status };
+          }
+          return data || { ok: false, error: '空响应' };
+        } catch (e) {
+          if (e && e.name === 'AbortError') {
+            throw new Error('请求超时');
+          }
+          throw e;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
 
       function fmtDuration(ms) {
@@ -694,19 +761,42 @@
         el.className = 'msg' + (kind ? ' ' + kind : '');
       }
 
+      function pinUnlockMsg(text, kind, durationMs) {
+        state.unlockPinned = true;
+        setMsg('unlockMsg', text, kind);
+        clearTimeout(state.unlockPinTimer);
+        state.unlockPinTimer = null;
+        if (durationMs && durationMs > 0) {
+          state.unlockPinTimer = setTimeout(() => {
+            state.unlockPinned = false;
+            state.unlockPinTimer = null;
+          }, durationMs);
+        }
+      }
+
       // ---------------- 状态轮询 ----------------
       async function refreshStatus() {
+        if (state.pollingStatus) return;
+        state.pollingStatus = true;
         let data;
         try {
           data = await api('/api/status');
         } catch (e) {
           data = { ok: false };
+        } finally {
+          state.pollingStatus = false;
         }
         if (!data.ok) {
           $('statusDot').className = 'dot off';
-          $('statusText').textContent = '服务未响应';
+          $('statusText').textContent = state.restarting ? '服务重启中…' : '服务未响应';
           $('uptimePill').textContent = '运行 --';
           return;
+        }
+        if (state.restarting && !data.shuttingDown) {
+          state.restarting = false;
+          $('btnRestart').disabled = false;
+          $('btnShutdown').disabled = false;
+          setMsg('sysMsg', '服务重启成功，已恢复连接', 'ok');
         }
         $('statusDot').className = 'dot on';
         $('statusText').textContent = data.shuttingDown ? '正在退出' : '服务运行中';
@@ -727,20 +817,22 @@
 
         renderAdb(data.adb);
         renderCamera(data.camera);
-        renderAutoUnlock(data.autoUnlock);
+        renderAutoUnlock(data.autoUnlock, false);
         renderShortcut(data.shortcut, false);
       }
 
-      function renderAutoUnlock(au) {
+      function renderAutoUnlock(au, force) {
         if (!au) return;
-        $('chkUnlockEnabled').checked = au.enabled !== false;
-        $('chkWirelessEnabled').checked = !!au.wirelessEnabled;
         const epEl = $('inpWirelessEndpoint');
-        if (document.activeElement !== epEl && typeof au.wirelessEndpoint === 'string') {
-          epEl.value = au.wirelessEndpoint;
-        }
-        if (au.triggerMode === 'on_startup' || au.triggerMode === 'on_connect') {
-          $('selUnlockTrigger').value = au.triggerMode;
+        if (force || !state.unlockDirty) {
+          $('chkUnlockEnabled').checked = au.enabled !== false;
+          $('chkWirelessEnabled').checked = !!au.wirelessEnabled;
+          if ((force || document.activeElement !== epEl) && typeof au.wirelessEndpoint === 'string') {
+            epEl.value = au.wirelessEndpoint;
+          }
+          if (au.triggerMode === 'on_startup' || au.triggerMode === 'on_connect') {
+            $('selUnlockTrigger').value = au.triggerMode;
+          }
         }
         const tag = $('unlockStateTag');
         tag.textContent = au.enabled !== false ? '有线已启用' : '有线已关闭';
@@ -759,17 +851,30 @@
         $('unlockPwdHint').textContent = au.hasPassword
           ? ('已设置密码（' + (au.passwordLength || '已加密') + ' 位，留空保持不变）')
           : '未设置密码（仅亮屏上滑）';
-        if (au.lastResult && !$('unlockMsg').dataset.pinned) {
+        if (au.lastResult && !state.unlockPinned) {
           setMsg('unlockMsg', (au.lastRunAt ? '[' + fmtTime(au.lastRunAt) + '] ' : '') + au.lastResult,
             au.needInputPermission ? 'warn' : '');
         }
       }
 
+      const CAM_CONTROL_IDS = [
+        'btnCamStart', 'btnCamStop', 'btnCamSwitch', 'btnCamRotate',
+        'btnCamMirrorH', 'btnCamMirrorV', 'btnCamFlash', 'selCamRes', 'chkCamAutoDemand'
+      ];
+
       function renderCamera(cam) {
         if (!cam) return;
+        const enabled = cam.enabled !== false;
+        CAM_CONTROL_IDS.forEach((id) => { $(id).disabled = !enabled; });
+
         const tag = $('camDriverTag');
         const drv = $('camDriverState');
-        if (cam.filterRegistered) {
+        if (!enabled) {
+          tag.textContent = '已禁用';
+          tag.style.color = 'var(--text-3)';
+          drv.textContent = '已在配置中关闭 (camera.enabled=false)';
+          drv.style.color = 'var(--text-3)';
+        } else if (cam.filterRegistered) {
           tag.textContent = 'DirectShow 已注册';
           tag.style.color = '#86efac';
           drv.textContent = '已注册 (微信/会议可见)';
@@ -780,17 +885,21 @@
           drv.textContent = '未注册 · 运行工具箱 [12]';
           drv.style.color = '#fcd34d';
         }
-        $('camConsumerState').textContent = cam.consumerConnected
-          ? (cam.suppressed ? '占用中 (已手动停止)' : '使用中 (已拉流)')
-          : '待机中';
-        $('camConsumerState').style.color = cam.consumerConnected
-          ? (cam.suppressed ? '#fcd34d' : '#86efac')
-          : 'var(--text-2)';
-        const streamLabel = !cam.phoneConnected
-          ? '手机未连接'
-          : (cam.receiverRunning ? '推流输出中' : (cam.phoneStreaming ? 'RTSP 就绪' : '休眠待命'));
+        $('camConsumerState').textContent = !enabled
+          ? '已禁用'
+          : (cam.consumerConnected
+            ? (cam.suppressed ? '占用中 (已手动停止)' : '使用中 (已拉流)')
+            : '待机中');
+        $('camConsumerState').style.color = (!enabled || !cam.consumerConnected)
+          ? 'var(--text-2)'
+          : (cam.suppressed ? '#fcd34d' : '#86efac');
+        const streamLabel = !enabled
+          ? '已禁用'
+          : (!cam.phoneConnected
+            ? '手机未连接'
+            : (cam.receiverRunning ? '推流输出中' : (cam.phoneStreaming ? 'RTSP 就绪' : '休眠待命')));
         $('camStreamState').textContent = streamLabel;
-        $('camStreamState').style.color = cam.receiverRunning ? '#86efac' : 'var(--text-2)';
+        $('camStreamState').style.color = enabled && cam.receiverRunning ? '#86efac' : 'var(--text-2)';
 
         const facingText = cam.facing === 'back' ? '后摄' : '前摄';
         const mirrorText = (cam.mirrorHorizontal ? ' 镜像' : '') + (cam.mirrorVertical ? ' 倒置' : '');
@@ -806,17 +915,35 @@
         $('btnCamMirrorV').textContent = cam.mirrorVertical ? '垂直翻转：开' : '垂直翻转：关';
         $('btnCamFlash').textContent = cam.flash ? '闪光灯：开' : '闪光灯：关';
 
-        const resVal = (cam.width || 1280) + 'x' + (cam.height || 720);
+        const w = cam.width || 1280;
+        const h = cam.height || 720;
+        const resVal = w + 'x' + h;
         const sel = $('selCamRes');
-        if ([...sel.options].some((o) => o.value === resVal)) {
-          sel.value = resVal;
+        [...sel.options].forEach((o) => {
+          if (o.dataset.custom === '1' && o.value !== resVal) o.remove();
+        });
+        if (![...sel.options].some((o) => o.value === resVal)) {
+          const opt = document.createElement('option');
+          opt.value = resVal;
+          opt.textContent = w + '×' + h + ' (自定义)';
+          opt.dataset.custom = '1';
+          sel.appendChild(opt);
         }
-        if (cam.error) {
-          setMsg('camMsg', cam.error, 'warn');
+        sel.value = resVal;
+
+        const camErr = cam.error || '';
+        if (Date.now() >= state.cameraMsgLockUntil) {
+          if (camErr) {
+            setMsg('camMsg', camErr, 'warn');
+          } else if (state.lastCameraError) {
+            setMsg('camMsg', '', '');
+          }
         }
+        state.lastCameraError = camErr;
       }
 
       async function sendCameraControl(payload, okTip) {
+        state.cameraMsgLockUntil = Date.now() + 4000;
         try {
           const data = await api('/api/camera/control', {
             method: 'POST',
@@ -869,9 +996,14 @@
       }
 
       async function adbAction(rebuild) {
+        $('btnAdbProbe').disabled = true;
+        $('btnAdbRebuild').disabled = true;
         setMsg('adbMsg', rebuild ? '正在重建端口映射…' : '正在检测 ADB…');
         try {
-          const data = await api(rebuild ? '/api/adb/reverse' : '/api/adb', { method: rebuild ? 'POST' : 'GET' });
+          const data = await api(rebuild ? '/api/adb/reverse' : '/api/adb', {
+            method: rebuild ? 'POST' : 'GET',
+            timeoutMs: 12000,
+          });
           if (data.ok) {
             renderAdb(data.adb);
             setMsg('adbMsg', rebuild ? '端口映射已重建' : '检测完成', 'ok');
@@ -880,27 +1012,30 @@
           }
         } catch (e) {
           setMsg('adbMsg', '请求失败：' + e.message, 'err');
+        } finally {
+          $('btnAdbProbe').disabled = false;
+          $('btnAdbRebuild').disabled = false;
         }
       }
 
       // ---------------- 配置 ----------------
-      async function loadConfig(force) {
+      async function loadConfig(force, quiet) {
         if (state.configDirty && !force) {
           return;
         }
         try {
           const data = await api('/api/config');
           if (!data.ok) {
-            setMsg('configMsg', data.error || '读取配置失败', 'err');
+            if (!quiet) setMsg('configMsg', data.error || '读取配置失败', 'err');
             return;
           }
           $('configEditor').value = data.content || '';
           $('configPath').textContent = data.path || '--';
           state.configDirty = false;
           $('configDirty').textContent = '';
-          setMsg('configMsg', '已载入当前配置', 'ok');
+          if (!quiet) setMsg('configMsg', '已载入当前配置', 'ok');
         } catch (e) {
-          setMsg('configMsg', '读取配置失败：' + e.message, 'err');
+          if (!quiet) setMsg('configMsg', '读取配置失败：' + e.message, 'err');
         }
       }
 
@@ -916,6 +1051,7 @@
           const data = await api('/api/config', { method: 'POST', body: content });
           if (data.ok) {
             state.configDirty = false;
+            state.unlockDirty = false;
             $('configDirty').textContent = '';
             const warnings = data.warnings || [];
             if (warnings.length) {
@@ -923,6 +1059,7 @@
             } else {
               setMsg('configMsg', (data.message || '已保存') + '（' + fmtTime(data.configModified) + '）', 'ok');
             }
+            loadConfig(true, true);
             refreshStatus();
           } else {
             setMsg('configMsg', data.error || '保存失败', 'err');
@@ -935,49 +1072,75 @@
       }
 
       // ---------------- 日志 ----------------
+      function appendLogEntries(entries) {
+        const list = $('logList');
+        const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 24;
+        const frag = document.createDocumentFragment();
+        entries.forEach((e) => {
+          const line = document.createElement('div');
+          line.className = 'log-line';
+          const lvClass = String(e.level || 'INFO').replace(/[^A-Za-z0-9_-]/g, '');
+          line.innerHTML =
+            '<span class="t">' + fmtTime(e.time) + '</span>' +
+            '<span class="lv lv-' + lvClass + '">' + esc(e.level) + '</span>' +
+            '<span class="tg">' + esc(e.tag || '') + '</span>' +
+            '<span class="ms">' + esc(e.message || '') + '</span>';
+          frag.appendChild(line);
+        });
+        list.appendChild(frag);
+        while (list.childElementCount > 600) {
+          list.removeChild(list.firstElementChild);
+        }
+        if ($('logAutoScroll').checked && atBottom) {
+          list.scrollTop = list.scrollHeight;
+        }
+      }
+
       async function refreshLogs() {
-        let data;
+        if (state.pollingLogs) return;
+        state.pollingLogs = true;
+        const epoch = state.logClearEpoch;
         try {
-          data = await api('/api/logs?since=' + state.logSeq + '&limit=200');
+          let data = await api('/api/logs?since=' + state.logSeq + '&limit=200');
+          if (!data || !data.ok || epoch !== state.logClearEpoch) return;
+          if (data.lastSeq != null && data.lastSeq < state.logSeq) {
+            state.logSeq = 0;
+            const sep = document.createElement('div');
+            sep.className = 'log-line';
+            sep.innerHTML = '<span class="ms" style="color:var(--warn)">--- 检测到服务端已重启，重新同步日志 ---</span>';
+            $('logList').appendChild(sep);
+            data = await api('/api/logs?since=0&limit=200');
+            if (!data || !data.ok || epoch !== state.logClearEpoch) return;
+          }
+          const entries = data.entries || [];
+          if (entries.length) {
+            appendLogEntries(entries);
+          }
+          if (data.lastSeq != null) {
+            state.logSeq = data.lastSeq;
+            $('logTag').textContent = 'seq ' + data.lastSeq;
+          }
         } catch (e) {
           return;
-        }
-        if (!data || !data.ok) return;
-        const entries = data.entries || [];
-        if (entries.length) {
-          const list = $('logList');
-          const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 24;
-          const frag = document.createDocumentFragment();
-          entries.forEach((e) => {
-            const line = document.createElement('div');
-            line.className = 'log-line';
-            line.innerHTML =
-              '<span class="t">' + fmtTime(e.time) + '</span>' +
-              '<span class="lv lv-' + esc(e.level) + '">' + esc(e.level) + '</span>' +
-              '<span class="tg">' + esc(e.tag || '') + '</span>' +
-              '<span class="ms">' + esc(e.message || '') + '</span>';
-            frag.appendChild(line);
-          });
-          list.appendChild(frag);
-          while (list.childElementCount > 600) {
-            list.removeChild(list.firstElementChild);
-          }
-          if ($('logAutoScroll').checked && atBottom) {
-            list.scrollTop = list.scrollHeight;
-          }
-          state.logSeq = data.lastSeq;
-          $('logTag').textContent = 'seq ' + data.lastSeq;
-        } else if (data.lastSeq != null) {
-          state.logSeq = data.lastSeq;
+        } finally {
+          state.pollingLogs = false;
         }
       }
 
       async function clearLogs() {
-        const data = await api('/api/logs/clear', { method: 'POST' });
-        if (data && data.ok) {
-          $('logList').innerHTML = '';
-          state.logSeq = data.lastSeq || 0;
-          $('logTag').textContent = 'seq ' + state.logSeq;
+        $('btnLogClear').disabled = true;
+        state.logClearEpoch++;
+        try {
+          const data = await api('/api/logs/clear', { method: 'POST' });
+          if (data && data.ok) {
+            $('logList').innerHTML = '';
+            state.logSeq = data.lastSeq || 0;
+            $('logTag').textContent = 'seq ' + state.logSeq;
+          }
+        } catch (e) {
+          // 服务未响应时忽略清空失败
+        } finally {
+          $('btnLogClear').disabled = false;
         }
       }
 
@@ -1114,42 +1277,48 @@
         if (!confirm('确认静默重启 PC 服务端？重启过程中手机端会短暂断开并在数秒内自动重连。')) {
           return;
         }
+        state.restarting = true;
         $('btnRestart').disabled = true;
         $('btnShutdown').disabled = true;
         setMsg('sysMsg', '正在拉起新的后台服务实例，请稍候…');
         try {
           const data = await api('/api/restart', { method: 'POST' });
           if (data && data.ok) {
-            setMsg('sysMsg', '服务正在静默重启，数秒后自动恢复连接…', 'ok');
-            setTimeout(() => {
-              $('btnRestart').disabled = false;
-              $('btnShutdown').disabled = false;
-              refreshStatus();
-            }, 4500);
+            setMsg('sysMsg', '服务正在静默重启，等待恢复连接…', 'ok');
           } else {
+            state.restarting = false;
             $('btnRestart').disabled = false;
             $('btnShutdown').disabled = false;
             setMsg('sysMsg', (data && data.error) || '重启失败', 'err');
+            return;
           }
         } catch (e) {
           setMsg('sysMsg', '已发出重启指令，等待服务恢复…', 'warn');
-          setTimeout(() => {
+        }
+        setTimeout(() => {
+          if (state.restarting) {
+            state.restarting = false;
             $('btnRestart').disabled = false;
             $('btnShutdown').disabled = false;
             refreshStatus();
-          }, 4500);
-        }
+          }
+        }, 12000);
       }
 
       async function shutdownService() {
-        if (!confirm('确认退出 PC 服务端？退出后手机端会断开，需要重新运行 run.cmd 才能恢复。')) {
+        if (!confirm('确认退出 PC 服务端？退出后手机端会断开，可通过全局快捷键、托盘或 run.cmd 重新启动。')) {
           return;
         }
         $('btnShutdown').disabled = true;
         setMsg('sysMsg', '正在退出服务…');
         try {
           const data = await api('/api/shutdown', { method: 'POST' });
-          setMsg('sysMsg', data && data.ok ? '服务正在退出，可关闭此页面' : ((data && data.error) || '退出失败'), data && data.ok ? 'ok' : 'err');
+          if (data && data.ok) {
+            setMsg('sysMsg', '服务正在退出，可关闭此页面', 'ok');
+          } else {
+            $('btnShutdown').disabled = false;
+            setMsg('sysMsg', (data && data.error) || '退出失败', 'err');
+          }
         } catch (e) {
           setMsg('sysMsg', '已发送退出请求（连接中断属正常现象）', 'warn');
         }
@@ -1165,11 +1334,15 @@
       let connectUri = '';
 
       async function refreshConnectInfo() {
+        if (state.pollingConnect) return;
+        state.pollingConnect = true;
         let data;
         try {
           data = await api('/api/connect');
         } catch (e) {
           return;
+        } finally {
+          state.pollingConnect = false;
         }
         if (!data || !data.ok) return;
         connectUri = data.uri || '';
@@ -1240,17 +1413,14 @@
 
       // ---------------- 有线 / 无线自动解锁与启动 ----------------
       async function saveAutoUnlock(clearPassword) {
-        const msgEl = $('unlockMsg');
-        msgEl.dataset.pinned = '1';
-        setMsg('unlockMsg', clearPassword ? '正在清空密码并保存…' : '正在保存自动解锁与无线调试设置…');
+        $('btnUnlockSave').disabled = true;
+        $('btnUnlockClearPwd').disabled = true;
+        pinUnlockMsg(clearPassword ? '正在清空密码并保存…' : '正在保存自动解锁与无线调试设置…', '', 0);
         const payload = {
           enabled: $('chkUnlockEnabled').checked,
-          swipeToUnlock: true,
-          launchApp: true,
           triggerMode: $('selUnlockTrigger').value,
           wirelessEnabled: $('chkWirelessEnabled').checked,
           wirelessEndpoint: $('inpWirelessEndpoint').value.trim(),
-          wirelessMdnsAutoDiscover: true,
           clearPassword: !!clearPassword,
         };
         const pwd = $('inpUnlockPwd').value;
@@ -1263,89 +1433,100 @@
             body: JSON.stringify(payload),
           });
           if (data && data.ok) {
+            state.unlockDirty = false;
             $('inpUnlockPwd').value = '';
-            renderAutoUnlock(data.autoUnlock);
-            setMsg('unlockMsg', data.message || '设置已保存并热重载', 'ok');
-            loadConfig(false);
+            renderAutoUnlock(data.autoUnlock, true);
+            pinUnlockMsg(data.message || '设置已保存并热重载', 'ok', 5000);
+            loadConfig(false, true);
             refreshStatus();
           } else {
-            setMsg('unlockMsg', (data && data.error) || '保存失败', 'err');
+            pinUnlockMsg((data && data.error) || '保存失败', 'err', 5000);
           }
         } catch (e) {
-          setMsg('unlockMsg', '保存失败：' + e.message, 'err');
+          pinUnlockMsg('保存失败：' + e.message, 'err', 5000);
         } finally {
-          setTimeout(() => { delete msgEl.dataset.pinned; }, 5000);
+          $('btnUnlockSave').disabled = false;
+          $('btnUnlockClearPwd').disabled = false;
         }
       }
 
       async function testAutoUnlock(mode) {
-        const msgEl = $('unlockMsg');
-        msgEl.dataset.pinned = '1';
         $('btnUnlockTest').disabled = true;
-        setMsg('unlockMsg', '正在向已连接 ADB 手机发送亮屏、解锁与启动指令…');
+        pinUnlockMsg('正在向已连接 ADB 手机发送亮屏、解锁与启动指令…', '', 0);
         try {
           const data = await api('/api/adb/unlock', {
             method: 'POST',
             body: JSON.stringify({ mode: mode || 'all' }),
+            timeoutMs: 20000,
           });
           if (data && data.autoUnlock) {
-            renderAutoUnlock(data.autoUnlock);
+            renderAutoUnlock(data.autoUnlock, false);
           }
           if (data && data.ok) {
-            setMsg('unlockMsg', data.message || '已执行完成', 'ok');
+            pinUnlockMsg(data.message || '已执行完成', 'ok', 6000);
           } else {
-            setMsg('unlockMsg', (data && data.error) || '执行未完全成功', 'warn');
+            pinUnlockMsg((data && data.error) || '执行未完全成功', 'warn', 6000);
           }
           refreshStatus();
         } catch (e) {
-          setMsg('unlockMsg', '请求失败：' + e.message, 'err');
+          pinUnlockMsg('请求失败：' + e.message, 'err', 6000);
         } finally {
           $('btnUnlockTest').disabled = false;
-          setTimeout(() => { delete msgEl.dataset.pinned; }, 6000);
         }
       }
 
       async function wirelessAction(action) {
-        const msgEl = $('unlockMsg');
-        msgEl.dataset.pinned = '1';
+        $('btnWirelessConnect').disabled = true;
+        $('btnWirelessDisconnect').disabled = true;
+        $('btnWirelessPair').disabled = true;
         const endpoint = $('inpWirelessEndpoint').value.trim();
         let url = '/api/adb/wireless/connect';
         let body = { endpoint, allowMdns: true };
         if (action === 'disconnect') {
           url = '/api/adb/wireless/disconnect';
           body = { endpoint };
-          setMsg('unlockMsg', '正在断开无线 ADB…');
+          pinUnlockMsg('正在断开无线 ADB…', '', 0);
         } else if (action === 'pair') {
           url = '/api/adb/wireless/pair';
           body = {
             endpoint: $('inpPairEndpoint').value.trim(),
             pairCode: $('inpPairCode').value.trim(),
           };
-          setMsg('unlockMsg', '正在执行 adb pair 无线配对…');
+          pinUnlockMsg('正在执行 adb pair 无线配对…', '', 0);
         } else {
-          setMsg('unlockMsg', '正在连接无线 ADB [' + (endpoint || '自动发现') + ']…');
+          pinUnlockMsg('正在连接无线 ADB [' + (endpoint || '自动发现') + ']…', '', 0);
         }
         try {
-          const data = await api(url, { method: 'POST', body: JSON.stringify(body) });
+          const data = await api(url, {
+            method: 'POST',
+            body: JSON.stringify(body),
+            timeoutMs: action === 'pair' ? 15000 : 10000,
+          });
           if (data && data.adb) renderAdb(data.adb);
-          if (data && data.autoUnlock) renderAutoUnlock(data.autoUnlock);
+          if (data && data.autoUnlock) renderAutoUnlock(data.autoUnlock, false);
           if (data && data.ok) {
             if (action === 'pair') {
               $('inpPairCode').value = '';
             }
-            setMsg('unlockMsg', data.message || '操作成功', 'ok');
+            pinUnlockMsg(data.message || '操作成功', 'ok', 6000);
             refreshStatus();
           } else {
-            setMsg('unlockMsg', (data && data.error) || '操作失败', 'warn');
+            pinUnlockMsg((data && data.error) || '操作失败', 'warn', 6000);
           }
         } catch (e) {
-          setMsg('unlockMsg', '请求失败：' + e.message, 'err');
+          pinUnlockMsg('请求失败：' + e.message, 'err', 6000);
         } finally {
-          setTimeout(() => { delete msgEl.dataset.pinned; }, 6000);
+          $('btnWirelessConnect').disabled = false;
+          $('btnWirelessDisconnect').disabled = false;
+          $('btnWirelessPair').disabled = false;
         }
       }
 
       // ---------------- 绑定 ----------------
+      $('chkUnlockEnabled').addEventListener('change', () => { state.unlockDirty = true; });
+      $('chkWirelessEnabled').addEventListener('change', () => { state.unlockDirty = true; });
+      $('selUnlockTrigger').addEventListener('change', () => { state.unlockDirty = true; });
+      $('inpWirelessEndpoint').addEventListener('input', () => { state.unlockDirty = true; });
       $('btnUnlockTogglePwd').addEventListener('click', () => {
         const inp = $('inpUnlockPwd');
         const show = inp.type === 'password';

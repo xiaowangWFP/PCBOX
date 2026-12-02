@@ -186,8 +186,9 @@ public final class AdminApi {
     }
 
     private Response logs(String query) {
-        long since = longParam(query, "since", 0);
-        int limit = (int) longParam(query, "limit", 300);
+        long since = Math.max(0L, longParam(query, "since", 0));
+        long rawLimit = longParam(query, "limit", 300);
+        int limit = (int) Math.max(1L, Math.min(800L, rawLimit));
         return json(200, runtime.logs(since, limit));
     }
 

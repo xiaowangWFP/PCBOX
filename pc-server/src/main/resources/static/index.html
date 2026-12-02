@@ -39,7 +39,7 @@
   #app {
     height: 100%;
     display: grid;
-    grid-template-rows: var(--top-h) 1fr var(--nav-h);
+    grid-template-rows: var(--top-h) 1fr auto;
     grid-template-areas: "top" "main" "nav";
   }
 
@@ -75,9 +75,12 @@
     display: flex; align-items: center; gap: 10px;
     font-family: ui-monospace, Consolas, monospace;
     font-size: 11px; color: var(--text-2);
-    overflow: hidden;
+    overflow-x: auto; scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    min-width: 0;
   }
-  .metrics span { white-space: nowrap; }
+  .metrics::-webkit-scrollbar { display: none; }
+  .metrics span { white-space: nowrap; flex: 0 0 auto; }
   .metrics b { color: var(--text); font-weight: 600; }
 
   /* ---------- 内容 ---------- */
@@ -96,7 +99,7 @@
   .nav-item {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 3px; color: var(--text-3); font-size: 10.5px; cursor: pointer;
-    position: relative;
+    position: relative; min-height: var(--nav-h);
   }
   .nav-item .ico { font-size: 17px; line-height: 1; }
   .nav-item.active { color: var(--accent-bright); }
@@ -194,7 +197,7 @@
   }
   .tab.active { background: rgba(59, 130, 246, .16); border-color: var(--accent); color: var(--accent-bright); }
 
-  #deck { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  #deck { display: grid; grid-template-columns: repeat(var(--deck-cols, 3), minmax(0, 1fr)); gap: 8px; }
   .deck-key {
     background: var(--elevated); border: 1px solid var(--line); border-radius: 12px;
     padding: 14px 8px; text-align: center; font-size: 12.5px; cursor: pointer;
@@ -216,6 +219,19 @@
     display: flex; align-items: center; justify-content: center; overflow: hidden;
   }
   #screenCanvas { max-width: 100%; max-height: 68vh; display: none; }
+  .screen-stage:fullscreen {
+    border: 0; border-radius: 0; background: #000;
+    width: 100vw; height: 100vh;
+  }
+  .screen-stage:fullscreen #screenCanvas {
+    max-width: 100vw; max-height: 100vh;
+    width: 100%; height: 100%; object-fit: contain;
+  }
+  #stageExitFsBtn {
+    display: none; position: absolute; top: 12px; right: 12px; z-index: 10;
+    background: rgba(18, 21, 28, .8);
+  }
+  .screen-stage:fullscreen #stageExitFsBtn { display: inline-flex; }
   .screen-hint {
     padding: 24px 18px; text-align: center; color: var(--text-3);
     font-size: 12.5px; line-height: 1.7;
@@ -247,12 +263,12 @@
       grid-template-areas: "nav top" "nav main";
     }
     #nav { flex-direction: column; border-top: 0; border-right: 1px solid var(--line); padding: 10px 0; }
-    .nav-item { flex: 0 0 auto; padding: 12px 0; }
+    .nav-item { flex: 0 0 auto; min-height: 0; padding: 12px 0; }
     .nav-item.active::before { top: 50%; left: 0; transform: translateY(-50%); width: 2px; height: 22px; border-radius: 0 2px 2px 0; }
     .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .card { min-height: 128px; }
     .card-value { font-size: 34px; }
-    #deck { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    #deck { grid-template-columns: repeat(var(--deck-cols, 5), minmax(0, 1fr)); }
     .quick-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
 </style>
@@ -360,6 +376,7 @@
       </div>
       <div class="screen-stage" id="screenStage">
         <canvas id="screenCanvas"></canvas>
+        <button class="mini-btn" id="stageExitFsBtn" type="button">退出全屏</button>
         <div class="screen-hint" id="screenHint">通道就绪后，点击「开始监视」查看实时画面。</div>
       </div>
       <div class="screen-meta" id="screenMeta">--</div>
@@ -403,6 +420,7 @@
   const state = {
     socket: null,
     connected: false,
+    connecting: false,
     transport: 'lan',
     page: 'performance',
     pageId: 'default_page',
@@ -420,8 +438,23 @@
     volume: 0,
     muted: false,
     retryTimer: null,
-    fpsTimer: null
+    fpsTimer: null,
+    activePressCancel: null
   };
+
+  function readStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) { /* 忽略隐私模式或禁用存储异常 */ }
+  }
 
   const PAGE_TITLES = { performance: '性能监视', control: '功能控制', screen: '屏幕监视', settings: '连接设置' };
 
@@ -444,10 +477,27 @@
   });
 
   /* ---------------- 连接 ---------------- */
+  function formatWsHost(rawHost) {
+    const h = String(rawHost == null ? '' : rawHost).trim();
+    if (!h) return '';
+    if (h.includes(':') && !h.startsWith('[')) {
+      return '[' + h + ']';
+    }
+    return h;
+  }
+
+  function parsePort(rawPort) {
+    const p = String(rawPort == null ? '' : rawPort).trim();
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    return n >= 1 && n <= 65535 ? n : null;
+  }
+
   function wsUrl() {
-    const host = $('hostInput').value.trim() || location.hostname || '127.0.0.1';
-    const port = $('portInput').value.trim() || '8500';
-    return 'ws://' + host + ':' + port;
+    const host = formatWsHost($('hostInput').value || location.hostname || '127.0.0.1');
+    const port = parsePort($('portInput').value || '8500') || 8500;
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    return proto + host + ':' + port;
   }
 
   function connect() {
@@ -457,10 +507,28 @@
       state.socket = null;
       try { prev.close(); } catch (e) { /* 忽略 */ }
     }
+    state.connected = false;
+    state.connecting = true;
+    state.streaming = false;
+    resetDecoder();
+    renderConn();
+    updateScreenUi();
+
+    const rawHost = $('hostInput').value.trim();
+    const parsedPort = parsePort($('portInput').value || '8500');
+    if (!rawHost || !parsedPort) {
+      state.connecting = false;
+      renderConn();
+      return;
+    }
+
     let socket;
     try {
       socket = new WebSocket(wsUrl());
+      socket.binaryType = 'arraybuffer';
     } catch (e) {
+      state.connecting = false;
+      renderConn();
       scheduleRetry();
       return;
     }
@@ -468,6 +536,7 @@
 
     socket.onopen = () => {
       if (state.socket !== socket) return;
+      state.connecting = false;
       state.connected = true;
       socket.send(JSON.stringify({ type: 'client_hello', client: 'web' }));
       renderConn();
@@ -476,6 +545,7 @@
 
     socket.onclose = () => {
       if (state.socket !== socket) return;
+      state.connecting = false;
       state.connected = false;
       state.streaming = false;
       resetDecoder();
@@ -489,7 +559,13 @@
     socket.onmessage = (event) => {
       if (state.socket !== socket) return;
       if (typeof event.data !== 'string') {
-        onBinaryFrame(event.data);
+        if (event.data instanceof ArrayBuffer) {
+          onBinaryFrame(event.data);
+        } else if (event.data && typeof event.data.arrayBuffer === 'function') {
+          event.data.arrayBuffer().then((buf) => {
+            if (state.socket === socket) onBinaryFrame(buf);
+          }).catch(() => { /* 忽略异常帧 */ });
+        }
         return;
       }
       let msg;
@@ -518,12 +594,20 @@
     }
   }
 
+  function transportLabel(mode, verbose) {
+    if (mode === 'usb') return verbose ? 'USB（adb reverse）' : 'USB 通道';
+    if (mode === 'wireless_adb') return verbose ? '无线 ADB（adb reverse）' : '无线 ADB';
+    return verbose ? 'Wi-Fi 局域网' : 'Wi-Fi 通道';
+  }
+
   function renderConn() {
     $('connDot').classList.toggle('on', state.connected);
-    $('connText').textContent = state.connected
-      ? (state.transport === 'usb' ? 'USB 通道' : 'Wi-Fi 通道')
-      : '未连接';
-    renderSession();
+    if (state.connected) {
+      $('connText').textContent = transportLabel(state.transport, false);
+    } else {
+      $('connText').textContent = state.connecting ? '连接中…' : '未连接';
+    }
+    if (state.page === 'settings') renderSession();
   }
 
   function onSession(msg) {
@@ -592,16 +676,17 @@
     $('volumeText').textContent = msg.isMuted ? '静音' : msg.volume + '%';
     $('volumeBar').style.width = volume + '%';
 
-    renderSession();
+    if (state.page === 'settings') renderSession();
   }
 
   function renderSession() {
     const info = $('sessionInfo');
     if (!info) return;
+    const statusText = state.connected ? '已连接' : (state.connecting ? '连接中…' : '未连接');
     info.innerHTML =
       '连接地址：' + escapeHtml(wsUrl()) + '<br>' +
-      '状态：' + (state.connected ? '已连接' : '未连接') + '<br>' +
-      '通道：' + (state.transport === 'usb' ? 'USB（adb reverse）' : 'Wi-Fi 局域网') + '<br>' +
+      '状态：' + statusText + '<br>' +
+      '通道：' + escapeHtml(transportLabel(state.transport, true)) + '<br>' +
       '屏幕推流：' + (state.screenAllowed ? '可用' : '不可用') + '<br>' +
       '当前画面：' + state.videoWidth + '×' + state.videoHeight + ' · ' + state.videoFps + 'fps';
   }
@@ -614,11 +699,19 @@
 
   /* ---------------- 控制页 ---------------- */
   function renderLayout(msg) {
+    if (typeof state.activePressCancel === 'function') {
+      state.activePressCancel();
+      state.activePressCancel = null;
+    }
     state.pageId = msg.pageId || state.pageId;
     $('deckTitle').textContent = msg.pageTitle || '按键';
     $('deckMeta').textContent = (msg.grid ? msg.grid.cols + '×' + msg.grid.rows : '') || '';
 
     const deck = $('deck');
+    const cols = msg.grid && Number.isInteger(msg.grid.cols) && msg.grid.cols > 0
+      ? Math.min(6, msg.grid.cols)
+      : 3;
+    deck.style.setProperty('--deck-cols', String(cols));
     deck.innerHTML = '';
     (msg.buttons || []).forEach((item) => {
       const el = document.createElement('div');
@@ -660,26 +753,74 @@
   function bindGesture(el, buttonId) {
     let timer = null;
     let longPressed = false;
-    const cancelPress = () => {
+    let activePointerId = null;
+    let captured = false;
+
+    const cleanup = (notifyCancel) => {
+      if (activePointerId === null) return;
+      const pid = activePointerId;
+      activePointerId = null;
+      if (captured) {
+        captured = false;
+        try {
+          if (el.hasPointerCapture && el.hasPointerCapture(pid)) el.releasePointerCapture(pid);
+        } catch (ignored) { /* 忽略 */ }
+      }
       el.classList.remove('pressed');
       clearTimeout(timer);
-      if (longPressed) { longPressed = false; sendAction(buttonId, 'long_press_cancel'); }
+      timer = null;
+      if (state.activePressCancel === forceCancel) {
+        state.activePressCancel = null;
+      }
+      if (notifyCancel && longPressed) {
+        longPressed = false;
+        sendAction(buttonId, 'long_press_cancel');
+      } else {
+        longPressed = false;
+      }
     };
+
+    const forceCancel = () => cleanup(true);
+
     el.addEventListener('pointerdown', (e) => {
       if (e.button && e.button !== 0) return;
-      longPressed = false;
-      el.classList.add('pressed');
-      timer = setTimeout(() => { longPressed = true; sendAction(buttonId, 'long_press_start'); }, 400);
-    });
-    el.addEventListener('pointerup', () => {
-      el.classList.remove('pressed');
+      if (activePointerId !== null) return;
       clearTimeout(timer);
-      const was = longPressed;
+      activePointerId = e.pointerId;
       longPressed = false;
+      captured = false;
+      if (typeof el.setPointerCapture === 'function') {
+        try {
+          el.setPointerCapture(e.pointerId);
+          captured = true;
+        } catch (ignored) { /* 忽略 */ }
+      }
+      state.activePressCancel = forceCancel;
+      el.classList.add('pressed');
+      timer = setTimeout(() => {
+        if (activePointerId === null) return;
+        longPressed = true;
+        sendAction(buttonId, 'long_press_start');
+      }, 400);
+    });
+    el.addEventListener('pointerup', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      const was = longPressed;
+      cleanup(false);
       sendAction(buttonId, was ? 'long_press_end' : 'click');
     });
-    el.addEventListener('pointerleave', cancelPress);
-    el.addEventListener('pointercancel', cancelPress);
+    el.addEventListener('pointerleave', (e) => {
+      if (activePointerId !== e.pointerId || captured) return;
+      cleanup(true);
+    });
+    el.addEventListener('pointercancel', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      cleanup(true);
+    });
+    el.addEventListener('lostpointercapture', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      cleanup(true);
+    });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
@@ -783,20 +924,25 @@
   }
 
   function drawFrame(frame) {
-    const canvas = $('screenCanvas');
-    const width = frame.displayWidth || state.videoWidth;
-    const height = frame.displayHeight || state.videoHeight;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    canvas.getContext('2d').drawImage(frame, 0, 0, canvas.width, canvas.height);
-    frame.close();
-    h264.frames++;
-    if (!h264.firstFrame) {
-      h264.firstFrame = true;
-      h264.error = '';
-      updateScreenUi();
+    try {
+      const canvas = $('screenCanvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const width = frame.displayWidth || state.videoWidth;
+      const height = frame.displayHeight || state.videoHeight;
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      h264.frames++;
+      if (!h264.firstFrame) {
+        h264.firstFrame = true;
+        h264.error = '';
+        updateScreenUi();
+      }
+    } finally {
+      frame.close();
     }
   }
 
@@ -884,10 +1030,24 @@
       select.appendChild(option);
     });
     select.value = String(state.monitor);
+    if (select.selectedIndex < 0) {
+      state.monitor = -1;
+      select.value = '-1';
+    }
   }
 
   function showFrameOnly() {
     return state.streaming && h264.firstFrame && !h264.error;
+  }
+
+  function exitStageFullscreen() {
+    if (document.fullscreenElement === $('screenStage') && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => { /* 忽略 */ });
+    }
+  }
+
+  function syncFullscreenBtn() {
+    $('fullscreenBtn').textContent = document.fullscreenElement === $('screenStage') ? '退出全屏' : '全屏';
   }
 
   function updateScreenUi() {
@@ -898,9 +1058,11 @@
     btn.textContent = state.streaming ? '停止监视' : '开始监视';
     btn.disabled = !ready && !state.streaming;
     $('monitorSelect').disabled = !ready;
-    $('fullscreenBtn').style.display = showFrameOnly() ? 'block' : 'none';
-
     const show = showFrameOnly();
+    $('fullscreenBtn').style.display = show ? 'block' : 'none';
+    if (!show) exitStageFullscreen();
+    syncFullscreenBtn();
+
     canvas.style.display = show ? 'block' : 'none';
     hint.style.display = show ? 'none' : 'block';
 
@@ -957,28 +1119,39 @@
 
   $('streamBtn').addEventListener('click', () => { state.streaming ? stopStream() : startStream(); });
   $('monitorSelect').addEventListener('change', () => {
-    state.monitor = parseInt($('monitorSelect').value, 10);
-    if (state.streaming) { stopStream(); startStream(); }
+    const next = parseInt($('monitorSelect').value, 10);
+    state.monitor = Number.isNaN(next) ? -1 : next;
+    if (state.streaming) { startStream(); }
   });
   $('fullscreenBtn').addEventListener('click', () => {
     const stage = $('screenStage');
-    if (document.fullscreenElement) document.exitFullscreen();
-    else if (stage.requestFullscreen) stage.requestFullscreen();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { /* 忽略 */ });
+    else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => { /* 忽略 */ });
   });
+  $('stageExitFsBtn').addEventListener('click', exitStageFullscreen);
+  document.addEventListener('fullscreenchange', syncFullscreenBtn);
 
   /* ---------------- 设置 ---------------- */
-  $('hostInput').value = params.get('host') || localStorage.getItem('webHost') || location.hostname || '127.0.0.1';
-  $('portInput').value = params.get('port') || localStorage.getItem('webPort') || '8500';
+  $('hostInput').value = params.get('host') || location.hostname || readStorage('webHost') || '127.0.0.1';
+  $('portInput').value = params.get('port') || readStorage('webPort') || '8500';
 
   $('reconnectBtn').addEventListener('click', () => {
     const host = $('hostInput').value.trim();
-    const port = $('portInput').value.trim() || '8500';
+    const portRaw = $('portInput').value.trim() || '8500';
     if (!host) {
       $('sessionInfo').textContent = '请先填写服务端地址';
+      $('hostInput').focus();
       return;
     }
-    localStorage.setItem('webHost', host);
-    localStorage.setItem('webPort', port);
+    const port = parsePort(portRaw);
+    if (!port) {
+      $('sessionInfo').textContent = 'WebSocket 端口需为 1 ~ 65535 的整数';
+      $('portInput').focus();
+      return;
+    }
+    $('portInput').value = String(port);
+    writeStorage('webHost', host);
+    writeStorage('webPort', String(port));
     connect();
   });
 

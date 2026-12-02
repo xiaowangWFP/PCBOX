@@ -63,9 +63,9 @@ public class AdbPortForwarder {
     private final Map<String, String> selectorBySerial = new ConcurrentHashMap<>();
 
     /** 上一次成功映射的设备组合（序列号 + transport_id），用于去重 */
-    private String lastMapped = "";
-    private boolean adbMissing;
-    private long lastWirelessAttemptAt;
+    private volatile String lastMapped = "";
+    private volatile boolean adbMissing;
+    private volatile long lastWirelessAttemptAt;
     private volatile String wirelessMessage = "";
     private volatile java.util.function.Consumer<List<Device>> deviceObserver;
 
@@ -147,9 +147,11 @@ public class AdbPortForwarder {
     /** 设置或更新需要自动维持的 adb forward 端口（用于虚拟摄像头 RTSP，<=0 表示禁用） */
     public void setForwardPort(int forwardPort) {
         int normalized = Math.max(0, forwardPort);
-        if (this.forwardPort != normalized) {
-            this.forwardPort = normalized;
-            this.lastMapped = "";
+        synchronized (adbLock) {
+            if (this.forwardPort != normalized) {
+                this.forwardPort = normalized;
+                this.lastMapped = "";
+            }
         }
     }
 
@@ -241,7 +243,7 @@ public class AdbPortForwarder {
             res = runWithTimeout(PAIR_TIMEOUT_SECONDS, net().adbExecutable, "pair", target, code);
         }
         String out = firstLine(res.output(), res.ok() ? "配对成功" : "配对失败");
-        boolean ok = res.ok() && !out.toLowerCase(java.util.Locale.ROOT).contains("failed");
+        boolean ok = res.ok() && !res.output().toLowerCase(java.util.Locale.ROOT).contains("failed");
         if (ok) {
             wirelessMessage = "无线配对成功：" + out;
             log.info("ADB 无线配对成功 [{}]", target);
@@ -326,11 +328,14 @@ public class AdbPortForwarder {
                 } else {
                     List<Device> details = parseDeviceDetails(devicesResult.output);
                     List<Device> online = onlineDevices(details);
+                    boolean initialApplied = false;
                     if (!online.isEmpty()) {
                         applyOnlineMappingsLocked(details, online);
+                        initialApplied = true;
                     }
                     // 先为已接入的有线设备建立映射与就绪状态，再尝试无线调试连接，避免无线超时阻塞有线启动
-                    if (ensureWirelessIfConfiguredLocked(details)) {
+                    boolean wirelessConnectedNow = ensureWirelessIfConfiguredLocked(details);
+                    if (wirelessConnectedNow) {
                         Result refreshed = run(net().adbExecutable, "devices", "-l");
                         if (refreshed.ok()) {
                             details = parseDeviceDetails(refreshed.output);
@@ -342,7 +347,9 @@ public class AdbPortForwarder {
                         lastMapped = "";
                         onlineForNotify = List.of();
                     } else {
-                        applyOnlineMappingsLocked(details, online);
+                        if (!initialApplied || wirelessConnectedNow) {
+                            applyOnlineMappingsLocked(details, online);
+                        }
                         onlineForNotify = List.copyOf(online);
                     }
                 }
@@ -363,6 +370,13 @@ public class AdbPortForwarder {
         boolean allOk = true;
         int fwd = forwardPort;
         boolean hasWired = hasWiredDevice(online);
+        if (fwd > 0 && hasWired) {
+            for (Device device : online) {
+                if (device.wireless) {
+                    removeWirelessForwardIfPresent(device, fwd);
+                }
+            }
+        }
 
         for (Device device : online) {
             if (!ensureMapping(device, "reverse", port, previouslyMapped, mappings)) {
@@ -566,15 +580,23 @@ public class AdbPortForwarder {
         return false;
     }
 
+    private void removeWirelessForwardIfPresent(Device device, int targetPort) {
+        Result list = runOn(device, "forward", "--list");
+        if (list.ok() && hasPortMapping(list.output(), targetPort, device.serial)) {
+            runOn(device, "forward", "--remove", "tcp:" + targetPort);
+        }
+    }
+
     private void appendMappingLines(List<String> out, String serial, String mode, String rawOutput) {
         boolean isForward = "forward".equals(mode);
         for (String line : parseLines(rawOutput)) {
             if (isForward) {
                 // adb forward --list 返回包含全部设备的映射，过滤出当前设备并去重序列号前缀
-                if (!line.startsWith(serial + " ")) {
+                String[] parts = line.split("\\s+", 2);
+                if (parts.length < 2 || !serial.equals(parts[0])) {
                     continue;
                 }
-                out.add(serial + " forward " + line.substring(serial.length()).trim());
+                out.add(serial + " forward " + parts[1].trim());
             } else {
                 out.add(serial + " " + line);
             }
@@ -588,10 +610,14 @@ public class AdbPortForwarder {
         String needle = "tcp:" + port;
         for (String line : output.split("\\R")) {
             String trimmed = line.trim();
-            if (requiredSerialPrefix != null && !trimmed.startsWith(requiredSerialPrefix + " ")) {
+            if (trimmed.isEmpty()) {
                 continue;
             }
-            for (String token : trimmed.split("\\s+")) {
+            String[] tokens = trimmed.split("\\s+");
+            if (requiredSerialPrefix != null && (tokens.length == 0 || !requiredSerialPrefix.equals(tokens[0]))) {
+                continue;
+            }
+            for (String token : tokens) {
                 if (needle.equals(token)) {
                     return true;
                 }
@@ -670,6 +696,13 @@ public class AdbPortForwarder {
             boolean allOk = true;
             int fwd = forwardPort;
             boolean hasWired = hasWiredDevice(online);
+            if (fwd > 0 && hasWired) {
+                for (Device device : online) {
+                    if (device.wireless) {
+                        removeWirelessForwardIfPresent(device, fwd);
+                    }
+                }
+            }
             for (Device device : online) {
                 Result reverse = runOn(device, "reverse", "tcp:" + port, "tcp:" + port);
                 if (reverse.ok()) {
@@ -952,14 +985,24 @@ public class AdbPortForwarder {
 
     /** 执行命令并返回退出码与输出，边读边等避免 >4KB 管道死锁 */
     private Result runProcessWithTimeout(long timeoutSeconds, String... command) {
+        if (command == null || command.length == 0) {
+            return new Result(-1, "空命令", false);
+        }
+        Process process = null;
         try {
-            Process process = new ProcessBuilder(command)
+            process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .start();
+            try {
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // ignore
+            }
+            final Process proc = process;
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             Thread drainer = new Thread(() -> {
                 try {
-                    process.getInputStream().transferTo(buf);
+                    proc.getInputStream().transferTo(buf);
                 } catch (IOException ignored) {
                     // 进程超时被销毁时管道关闭属正常现象
                 }
@@ -989,8 +1032,22 @@ public class AdbPortForwarder {
             }
             return new Result(-1, "无法执行 " + command[0] + "：" + e.getMessage(), true);
         } catch (InterruptedException e) {
+            if (process != null) {
+                process.destroyForcibly();
+            }
             Thread.currentThread().interrupt();
             return new Result(-1, "命令被中断", false);
+        } finally {
+            if (process != null) {
+                try {
+                    process.getInputStream().close();
+                } catch (IOException ignored) {
+                }
+                try {
+                    process.getErrorStream().close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 

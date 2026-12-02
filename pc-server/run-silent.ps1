@@ -6,7 +6,19 @@
 $ErrorActionPreference = "Stop"
 $srvDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $rootDir = Split-Path -Parent $srvDir
-Set-Location $srvDir
+Set-Location -LiteralPath $srvDir
+
+function Show-LaunchError([string]$message) {
+    try {
+        $errLog = Join-Path $srvDir "server.err.log"
+        $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+        Add-Content -LiteralPath $errLog -Value ("[$stamp] [run-silent] " + $message) -Encoding UTF8
+    } catch { }
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        [void]$ws.Popup($message, 10, "手机控制台 PC 服务端启动失败", 16)
+    } catch { }
+}
 
 # 读取当前配置中的端口（默认 ws=8500, http=8501）
 $wsPort = 8500
@@ -30,12 +42,51 @@ function Test-PortListening([int]$port) {
     return $false
 }
 
+function Test-Java21([string]$exePath) {
+    if (-not $exePath -or -not (Test-Path -LiteralPath $exePath)) { return $false }
+    $probeExe = $exePath
+    if ([System.IO.Path]::GetFileName($exePath).ToLowerInvariant() -eq "javaw.exe") {
+        $siblingJava = Join-Path (Split-Path -Parent $exePath) "java.exe"
+        if (Test-Path -LiteralPath $siblingJava) {
+            $probeExe = $siblingJava
+        } else {
+            return $false
+        }
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & $probeExe -version 2>&1 | Out-String
+        if ($out -match 'version "(\d+)(?:\.(\d+))?') {
+            $major = [int]$Matches[1]
+            if ($major -eq 1 -and $Matches[2]) { $major = [int]$Matches[2] }
+            return $major -ge 21
+        }
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $false
+}
+
 if ($WaitPid -gt 0) {
+    $cleanExit = $false
     for ($w = 0; $w -lt 80; $w++) {
         $proc = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
         $busy = (Test-PortListening $httpPort) -or (Test-PortListening $wsPort)
-        if (-not $proc -and -not $busy) { break }
+        if (-not $proc -and -not $busy) {
+            $cleanExit = $true
+            break
+        }
         Start-Sleep -Milliseconds 150
+    }
+    if (-not $cleanExit) {
+        $stillProc = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+        if ($stillProc) {
+            Show-LaunchError "旧服务端进程 (PID $WaitPid) 未能在 12 秒内退出，静默重启已中止。"
+            exit 3
+        }
     }
 }
 
@@ -59,32 +110,50 @@ if ($extraPaths.Count -gt 0) {
 # 若 jar 尚未打包则自动打包
 $jarPath = Join-Path $srvDir "target\phone-console-pc.jar"
 if (-not (Test-Path -LiteralPath $jarPath)) {
-    & mvn -q -DskipTests package
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $jarPath)) {
+    $mvnCmd = Get-Command "mvn" -ErrorAction SilentlyContinue
+    if (-not $mvnCmd) {
+        Show-LaunchError "未找到 pc-server\target\phone-console-pc.jar，且未检测到 Maven (mvn)。请先运行根目录 工具箱.cmd -> [8] 构建 jar。"
+        exit 1
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $mvnOut = & $mvnCmd.Source -q -DskipTests package 2>&1 | Out-String
+    $mvnExit = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    if ($mvnExit -ne 0 -or -not (Test-Path -LiteralPath $jarPath)) {
+        $detail = if ($mvnOut.Trim()) { "`n" + $mvnOut.Trim() } else { "" }
+        Show-LaunchError ("自动打包 jar 失败（退出码 $mvnExit），请确认已安装 JDK 21+ 与 Maven。" + $detail)
         exit 1
     }
 }
 
-# 解析无黑框运行的 javaw.exe
-$javawCandidates = @(
-    (Join-Path $rootDir "deps\jre\bin\javaw.exe"),
-    $(if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin\javaw.exe" } else { "" }),
-    "D:\Java21\bin\javaw.exe"
-) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+# 解析无黑框运行的 javaw.exe（要求 Java 21+）
+$candidates = New-Object System.Collections.Generic.List[string]
+$localJavaw = Join-Path $rootDir "deps\jre\bin\javaw.exe"
+if (Test-Path -LiteralPath $localJavaw) { $candidates.Add($localJavaw) }
+if ($env:JAVA_HOME) {
+    $homeJavaw = Join-Path $env:JAVA_HOME "bin\javaw.exe"
+    if (Test-Path -LiteralPath $homeJavaw) { $candidates.Add($homeJavaw) }
+}
+foreach ($cmdName in @("javaw.exe", "java.exe")) {
+    foreach ($cmd in @(Get-Command $cmdName -All -ErrorAction SilentlyContinue)) {
+        if ($cmd -and $cmd.Source) { $candidates.Add($cmd.Source) }
+    }
+}
 
-$javaw = $javawCandidates | Select-Object -First 1
-if (-not $javaw) {
-    $cmd = Get-Command "javaw.exe" -ErrorAction SilentlyContinue
-    if ($cmd) { $javaw = $cmd.Source }
+$javaw = $null
+foreach ($cand in ($candidates | Select-Object -Unique)) {
+    if (Test-Java21 $cand) {
+        $javaw = $cand
+        break
+    }
 }
 if (-not $javaw) {
-    $cmdJava = Get-Command "java.exe" -ErrorAction SilentlyContinue
-    if ($cmdJava) { $javaw = $cmdJava.Source }
-}
-if (-not $javaw) {
+    Show-LaunchError "未检测到 Java 21+ 运行时。请先运行 pc-server\run.cmd 或 setup-env.ps1 自动安装 JRE 21。"
     exit 2
 }
 
+$quotedJar = '"' + $jarPath.Replace('"', '\"') + '"'
 $argList = @(
     "-Xms64m",
     "-Xmx256m",
@@ -92,7 +161,7 @@ $argList = @(
     "-XX:MaxMetaspaceSize=128m",
     "-DtrayNotify=true",
     "-jar",
-    $jarPath
+    $quotedJar
 )
 Start-Process -FilePath $javaw -ArgumentList $argList -WorkingDirectory $srvDir -WindowStyle Hidden | Out-Null
 

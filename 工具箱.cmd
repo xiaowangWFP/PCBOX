@@ -18,7 +18,7 @@ echo   手机连接电脑方案  -  工具箱
 echo  ==========================================================
 echo   工作区: %ROOT%
 echo.
-echo   [1]  环境检查 (JDK / Maven / Android SDK / ADB)
+echo   [1]  环境检查 (JDK 21+ / Maven / Android SDK / ADB / ffmpeg)
 echo.
 echo   -- 虚拟屏幕 --
 echo   [2]  安装驱动              (需管理员)
@@ -70,21 +70,8 @@ goto MENU
 cls
 echo  ---- 环境检查 ----
 echo.
-echo  [Java / JDK]
-where java >nul 2>&1
-if errorlevel 1 (echo    [x] 未找到 java，请安装 JDK 17+ 并加入 PATH) else (java -version 2>&1 | findstr /i "version")
-echo.
-echo  [Maven]
-where mvn >nul 2>&1
-if errorlevel 1 (echo    [x] 未找到 mvn，请安装 Maven 并加入 PATH) else (call mvn -version 2>nul | findstr /i "Apache Maven")
-echo.
-echo  [Android SDK]
-set "SDK=%ANDROID_HOME%"
-if not defined SDK set "SDK=%ROOT%\sdk"
-if exist "%SDK%\platforms\android-34" (echo    [v] %SDK%) else (echo    [x] 未找到 Android SDK: %SDK%  需 platforms\android-34)
-echo.
-echo  [ADB]
-if exist "%ADB%" ("%ADB%" version | findstr /i "Android Debug Bridge") else (echo    [x] 未找到 %ADB%)
+set "PC_ROOT=%ROOT%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& { $root=$env:PC_ROOT; $q=[char]34; function Get-JavaMajor([string]$exe){ $p=$ErrorActionPreference; $ErrorActionPreference='Continue'; try { $o=& $exe -version 2>&1 | Out-String; if($o -match ('version ' + $q + '(\d+)(?:\.(\d+))?')){ $m=[int]$Matches[1]; if($m -eq 1 -and $Matches[2]){$m=[int]$Matches[2]}; return $m } } catch {} finally { $ErrorActionPreference=$p }; return 0 }; Write-Host ' [Java / JDK]'; $jc=@(); $dj=Join-Path $root 'deps\jre\bin\java.exe'; if(Test-Path -LiteralPath $dj){$jc+=$dj}; if($env:JAVA_HOME){$hj=Join-Path $env:JAVA_HOME 'bin\java.exe'; if(Test-Path -LiteralPath $hj){$jc+=$hj}}; foreach($c in @(Get-Command java -All -ErrorAction SilentlyContinue)){if($c.Source){$jc+=$c.Source}}; $jc=@($jc|Select-Object -Unique); if($jc.Count -eq 0){ Write-Host '   [x] 未找到 java，需要 Java 21+（运行 pc-server\run.cmd 可自动下载 JRE 21）' } else { $ok21=$false; foreach($x in $jc){ $maj=Get-JavaMajor $x; if($maj -ge 21){ $ok21=$true; Write-Host ('   [v] Java ' + $maj + ' : ' + $x) } else { Write-Host ('   [!] Java ' + $maj + ' (过旧，服务端需 21+) : ' + $x) } }; if(-not $ok21){ Write-Host '   [x] 未检测到 Java 21+，运行服务端将会失败' } }; $jcc=Get-Command javac -ErrorAction SilentlyContinue; if($jcc){ Write-Host ('   [v] javac : ' + $jcc.Source) } elseif($env:JAVA_HOME -and (Test-Path -LiteralPath (Join-Path $env:JAVA_HOME 'bin\javac.exe'))){ Write-Host ('   [v] javac : ' + (Join-Path $env:JAVA_HOME 'bin\javac.exe')) } else { Write-Host '   [.] 未检测到 javac（仅运行 jar 可用 JRE，源码编译 jar 需安装 JDK 21+）' }; Write-Host ''; Write-Host ' [Maven]'; $mc=Get-Command mvn -ErrorAction SilentlyContinue; if($mc){ $p=$ErrorActionPreference; $ErrorActionPreference='Continue'; $vl=(& $mc.Source -version 2>$null | Select-String -Pattern 'Apache Maven' | Select-Object -First 1); $ErrorActionPreference=$p; if($vl){ Write-Host ('   [v] ' + $vl.Line) } else { Write-Host ('   [v] ' + $mc.Source) } } else { Write-Host '   [x] 未找到 mvn，构建 pc-server jar 需安装 Maven 并加入 PATH' }; Write-Host ''; Write-Host ' [Android SDK]'; $sc=@(); if($env:ANDROID_HOME){$sc+=$env:ANDROID_HOME}; if($env:ANDROID_SDK_ROOT){$sc+=$env:ANDROID_SDK_ROOT}; $lp=Join-Path $root 'android-client\local.properties'; if(Test-Path -LiteralPath $lp){ foreach($ln in (Get-Content -LiteralPath $lp -Encoding UTF8 -ErrorAction SilentlyContinue)){ if($ln -match '^\s*sdk\.dir\s*=\s*(.+)$'){ $v=$Matches[1].Trim().Replace('\:',':').Replace('\\','\'); if($v){$sc+=$v} } } }; $sc+=@((Join-Path $root 'sdk'),'D:\android-sdk'); $sf=$null; foreach($s in ($sc|Where-Object{$_}|Select-Object -Unique)){ if(Test-Path -LiteralPath (Join-Path $s 'platforms\android-34')){$sf=$s; break} }; if($sf){ Write-Host ('   [v] ' + $sf) } else { Write-Host '   [x] 未找到含 platforms\android-34 的 Android SDK（已查 ANDROID_HOME / local.properties / sdk / D:\android-sdk）' }; Write-Host ''; Write-Host ' [ADB]'; $ac=@((Join-Path $root 'deps\platform-tools\adb.exe'),(Join-Path $root 'platform-tools\adb.exe')); $ap=Get-Command adb -ErrorAction SilentlyContinue; if($ap){$ac+=$ap.Source}; $af=$ac|Where-Object{$_ -and (Test-Path -LiteralPath $_)}|Select-Object -First 1; if($af){ Write-Host ('   [v] ' + $af) } else { Write-Host '   [x] 未找到 adb.exe' }; Write-Host ''; Write-Host ' [ffmpeg]'; $fc=@((Join-Path $root 'deps\ffmpeg\bin\ffmpeg.exe')); $fp=Get-Command ffmpeg -ErrorAction SilentlyContinue; if($fp){$fc+=$fp.Source}; $ff=$fc|Where-Object{$_ -and (Test-Path -LiteralPath $_)}|Select-Object -First 1; if($ff){ Write-Host ('   [v] ' + $ff) } else { Write-Host '   [x] 未找到 ffmpeg（运行服务端时 setup-env.ps1 可自动下载）' } }"
 echo.
 echo  [Gradle Wrapper]
 if exist "%AND%\gradlew.bat" (echo    [v] %AND%\gradlew.bat) else (echo    [x] 缺少 %AND%\gradlew.bat)
@@ -102,7 +89,9 @@ echo.
 net session >nul 2>&1
 if errorlevel 1 (
     echo 当前非管理员，正在弹出 UAC 提权窗口...
-    powershell -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','%DRV%\install-vdd.ps1'"
+    set "PC_TARGET_PS1=%DRV%\install-vdd.ps1"
+    powershell -NoProfile -Command "try { Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File',([char]34 + $env:PC_TARGET_PS1 + [char]34)) } catch { Write-Host ('[取消或失败] ' + $_.Exception.Message) -ForegroundColor Yellow; exit 1 }"
+    if errorlevel 1 pause
 ) else (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%DRV%\install-vdd.ps1"
     pause
@@ -116,7 +105,9 @@ echo.
 net session >nul 2>&1
 if errorlevel 1 (
     echo 当前非管理员，正在弹出 UAC 提权窗口...
-    powershell -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','%DRV%\bind-vdd.ps1'"
+    set "PC_TARGET_PS1=%DRV%\bind-vdd.ps1"
+    powershell -NoProfile -Command "try { Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File',([char]34 + $env:PC_TARGET_PS1 + [char]34)) } catch { Write-Host ('[取消或失败] ' + $_.Exception.Message) -ForegroundColor Yellow; exit 1 }"
+    if errorlevel 1 pause
 ) else (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%DRV%\bind-vdd.ps1"
     pause
@@ -130,7 +121,9 @@ echo.
 net session >nul 2>&1
 if errorlevel 1 (
     echo 当前非管理员，正在弹出 UAC 提权窗口...
-    powershell -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','%DRV%\install-softcam.ps1'"
+    set "PC_TARGET_PS1=%DRV%\install-softcam.ps1"
+    powershell -NoProfile -Command "try { Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File',([char]34 + $env:PC_TARGET_PS1 + [char]34)) } catch { Write-Host ('[取消或失败] ' + $_.Exception.Message) -ForegroundColor Yellow; exit 1 }"
+    if errorlevel 1 pause
 ) else (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%DRV%\install-softcam.ps1"
     pause
@@ -144,7 +137,9 @@ echo.
 net session >nul 2>&1
 if errorlevel 1 (
     echo 当前非管理员，正在弹出 UAC 提权窗口...
-    powershell -NoProfile -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','%DRV%\uninstall-softcam.ps1'"
+    set "PC_TARGET_PS1=%DRV%\uninstall-softcam.ps1"
+    powershell -NoProfile -Command "try { Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File',([char]34 + $env:PC_TARGET_PS1 + [char]34)) } catch { Write-Host ('[取消或失败] ' + $_.Exception.Message) -ForegroundColor Yellow; exit 1 }"
+    if errorlevel 1 pause
 ) else (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%DRV%\uninstall-softcam.ps1"
     pause
@@ -155,14 +150,22 @@ goto MENU
 cls
 echo  ---- 构建 Debug APK ----
 echo.
-pushd "%AND%"
+pushd "%AND%" || (
+    echo  [失败] 找不到目录 "%AND%"
+    pause
+    goto MENU
+)
 call gradlew.bat --no-daemon assembleDebug
 set "RC=%errorlevel%"
 popd
 if "%RC%"=="0" (
     if not exist "%DIST%" mkdir "%DIST%"
     copy /y "%AND%\app\build\outputs\apk\debug\*.apk" "%DIST%\" >nul
-    echo  [完成] APK 已输出到 %DIST%
+    if errorlevel 1 (
+        echo  [失败] 未能复制 Debug APK 到 %DIST%
+    ) else (
+        echo  [完成] APK 已输出到 %DIST%
+    )
 ) else (
     echo  [失败] 构建失败，请查看上方日志。
 )
@@ -175,14 +178,22 @@ echo  ---- 构建 Release APK ----
 echo.
 if not exist "%AND%\keystore.properties" echo  [提示] 未配置 keystore.properties，产物将是未签名包。
 echo.
-pushd "%AND%"
+pushd "%AND%" || (
+    echo  [失败] 找不到目录 "%AND%"
+    pause
+    goto MENU
+)
 call gradlew.bat --no-daemon assembleRelease
 set "RC=%errorlevel%"
 popd
 if "%RC%"=="0" (
     if not exist "%DIST%" mkdir "%DIST%"
     copy /y "%AND%\app\build\outputs\apk\release\*.apk" "%DIST%\" >nul
-    echo  [完成] APK 已输出到 %DIST%
+    if errorlevel 1 (
+        echo  [失败] 未能复制 Release APK 到 %DIST%
+    ) else (
+        echo  [完成] APK 已输出到 %DIST%
+    )
 ) else (
     echo  [失败] 构建失败，请查看上方日志。
 )
@@ -193,17 +204,23 @@ goto MENU
 cls
 echo  ---- 安装 APK 到手机 ----
 echo.
-if not exist "%ADB%" (
-    echo  [失败] 找不到 %ADB%
+set "ADB_EXE=%ROOT%\deps\platform-tools\adb.exe"
+if not exist "!ADB_EXE!" set "ADB_EXE=%ADB%"
+if not exist "!ADB_EXE!" (
+    for /f "delims=" %%p in ('where adb 2^>nul') do if not exist "!ADB_EXE!" set "ADB_EXE=%%p"
+)
+if not exist "!ADB_EXE!" (
+    echo  [失败] 找不到 adb.exe（%ADB%）
     pause
     goto MENU
 )
-"%ADB%" devices
+"!ADB_EXE!" devices
 echo.
 set "SEL="
 set /p "SEL=输入 APK 路径（直接回车 = 使用 dist 中最新的 release 包）: "
+if defined SEL set "SEL=!SEL:"=!"
 if "!SEL!"=="" (
-    for /f "delims=" %%f in ('dir /b /o-d "%DIST%\*release*.apk" 2^>nul') do (
+    for /f "delims=" %%f in ('dir /b /o-n "%DIST%\*release*.apk" 2^>nul') do (
         if not defined SEL set "SEL=%DIST%\%%f"
     )
 )
@@ -212,9 +229,14 @@ if not defined SEL (
     pause
     goto MENU
 )
+if not exist "!SEL!" (
+    echo  [失败] 找不到 APK 文件: !SEL!
+    pause
+    goto MENU
+)
 echo.
 echo 正在安装: !SEL!
-"%ADB%" install -r "!SEL!"
+"!ADB_EXE!" install -r "!SEL!"
 pause
 goto MENU
 
@@ -222,10 +244,15 @@ goto MENU
 cls
 echo  ---- ADB 设备列表 ----
 echo.
-if not exist "%ADB%" (
-    echo  [失败] 找不到 %ADB%
+set "ADB_EXE=%ROOT%\deps\platform-tools\adb.exe"
+if not exist "!ADB_EXE!" set "ADB_EXE=%ADB%"
+if not exist "!ADB_EXE!" (
+    for /f "delims=" %%p in ('where adb 2^>nul') do if not exist "!ADB_EXE!" set "ADB_EXE=%%p"
+)
+if not exist "!ADB_EXE!" (
+    echo  [失败] 找不到 adb.exe（%ADB%）
 ) else (
-    "%ADB%" devices -l
+    "!ADB_EXE!" devices -l
 )
 pause
 goto MENU
@@ -234,11 +261,15 @@ goto MENU
 cls
 echo  ---- 构建 PC 服务端 jar ----
 echo.
-pushd "%SRV%"
+pushd "%SRV%" || (
+    echo  [失败] 找不到目录 "%SRV%"
+    pause
+    goto MENU
+)
 call mvn -q -DskipTests package
 set "RC=%errorlevel%"
 popd
-if "%RC%"=="0" (echo  [完成] %SRV%\target\phone-console-pc.jar) else (echo  [失败] 请检查 Maven / JDK 环境。)
+if "%RC%"=="0" (echo  [完成] %SRV%\target\phone-console-pc.jar) else (echo  [失败] 请检查 Maven / JDK 21+ 环境。)
 pause
 goto MENU
 
@@ -251,9 +282,14 @@ goto MENU
 cls
 echo  ---- 静默后台启动 PC 服务端 ----
 echo.
+if not exist "%SRV%\launch-silent.vbs" (
+    echo  [失败] 未找到 %SRV%\launch-silent.vbs
+    pause
+    goto MENU
+)
 wscript.exe "%SRV%\launch-silent.vbs"
-echo  [完成] 已在后台启动（若服务已在运行，则直接打开管理网页）。
-echo  可在屏幕右下角系统托盘找到「手机控制台 PC 服务端」图标。
+echo  [已触发] 正在后台拉起服务端（若服务已在运行，则直接打开管理网页；若启动失败将弹窗提示）。
+echo  启动成功后可在屏幕右下角系统托盘找到「手机控制台 PC 服务端」图标。
 echo.
 pause
 goto MENU
@@ -262,7 +298,8 @@ goto MENU
 cls
 echo  ---- 绑定全局启动快捷键 ----
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& { $raw = & '%SRV%\bind-shortcut.ps1' -Action status; $r = $raw | ConvertFrom-Json; if ($r.bound) { Write-Host ('  当前已绑定快捷键: ' + $r.hotkey) } else { Write-Host '  当前状态: 尚未绑定快捷键' }; if ($r.desktopShortcut) { Write-Host '  桌面快捷方式: 已生成' }; if ($r.autoStart) { Write-Host '  开机静默自启: 已开启' } }"
+set "PC_SHORTCUT_PS1=%SRV%\bind-shortcut.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& { try { $raw = & $env:PC_SHORTCUT_PS1 -Action status; $r = $raw | ConvertFrom-Json; if (-not $r -or -not $r.ok) { Write-Host ('  [读取状态失败] ' + $r.error) } else { if ($r.bound) { Write-Host ('  当前已绑定快捷键: ' + $r.hotkey) } else { Write-Host '  当前状态: 尚未绑定快捷键' }; if ($r.desktopShortcut) { Write-Host '  桌面快捷方式: 已生成' }; if ($r.autoStart) { Write-Host '  开机静默自启: 已开启' } } } catch { Write-Host ('  [读取状态异常] ' + $_.Exception.Message) } }"
 echo.
 echo  说明: 绑定后在桌面按组合键即可直接无黑框启动服务；输入 unbind 可解除绑定。
 set "HK="
@@ -270,22 +307,26 @@ set /p "HK=请输入快捷键（直接回车默认 Ctrl+Alt+P，输入 unbind �
 if /i "!HK!"=="unbind" goto SRV_SHORTCUT_UNBIND
 if not defined HK set "HK=Ctrl+Alt+P"
 set "DESK="
-set /p "DESK=是否同时创建桌面快捷方式？[y/N]: "
+set /p "DESK=是否同时创建桌面快捷方式？[y/n，直接回车=保持不变]: "
 set "AUTO="
-set /p "AUTO=是否开启开机自动静默启动？[y/N]: "
-set "DESK_FLAG="
-if /i "!DESK!"=="y" set "DESK_FLAG=-Desktop"
-set "AUTO_FLAG=-AutoStartMode disable"
-if /i "!AUTO!"=="y" set "AUTO_FLAG=-AutoStartMode enable"
+set /p "AUTO=是否开启开机自动静默启动？[y/n，直接回车=保持不变]: "
+set "PC_HOTKEY=!HK!"
+set "PC_DESK=keep"
+if /i "!DESK!"=="y" set "PC_DESK=enable"
+if /i "!DESK!"=="n" set "PC_DESK=disable"
+set "PC_AUTO=keep"
+if /i "!AUTO!"=="y" set "PC_AUTO=enable"
+if /i "!AUTO!"=="n" set "PC_AUTO=disable"
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& { $raw = & '%SRV%\bind-shortcut.ps1' -Action bind -Hotkey '!HK!' !DESK_FLAG! !AUTO_FLAG!; $r = $raw | ConvertFrom-Json; if ($r.ok) { Write-Host ('  [成功] 已绑定全局快捷键: ' + $r.hotkey); Write-Host ('  开始菜单捷径: ' + $r.startMenuPath) } else { Write-Host ('  [失败] ' + $r.error) } }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& { try { $argsMap = @{ Action='bind'; Hotkey=$env:PC_HOTKEY; AutoStartMode=$env:PC_AUTO }; if ($env:PC_DESK -eq 'enable') { $argsMap.Desktop = $true } elseif ($env:PC_DESK -eq 'disable') { $argsMap.RemoveDesktop = $true }; $raw = & $env:PC_SHORTCUT_PS1 @argsMap; $r = $raw | ConvertFrom-Json; if ($r -and $r.ok) { Write-Host ('  [成功] 已绑定全局快捷键: ' + $r.hotkey); Write-Host ('  开始菜单捷径: ' + $r.startMenuPath) } else { Write-Host ('  [失败] ' + ($r.error)) } } catch { Write-Host ('  [失败] ' + $_.Exception.Message) } }"
 echo.
 pause
 goto MENU
 
 :SRV_SHORTCUT_UNBIND
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& { $raw = & '%SRV%\bind-shortcut.ps1' -Action unbind -RemoveDesktop -AutoStartMode disable; $r = $raw | ConvertFrom-Json; if ($r.ok) { Write-Host '  [成功] 已解除启动快捷键及相关快捷方式。' } else { Write-Host ('  [失败] ' + $r.error) } }"
+set "PC_SHORTCUT_PS1=%SRV%\bind-shortcut.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& { try { $raw = & $env:PC_SHORTCUT_PS1 -Action unbind -RemoveDesktop -AutoStartMode disable; $r = $raw | ConvertFrom-Json; if ($r -and $r.ok) { Write-Host '  [成功] 已解除启动快捷键及相关快捷方式。' } else { Write-Host ('  [失败] ' + ($r.error)) } } catch { Write-Host ('  [失败] ' + $_.Exception.Message) } }"
 echo.
 pause
 goto MENU
@@ -300,10 +341,12 @@ cls
 echo  ---- 打包分享 ----
 echo.
 set "OUT=%ROOT%\分享包.zip"
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $root='%ROOT%'; $stage=Join-Path $env:TEMP ('phone-console-pkg-' + [guid]::NewGuid().ToString('N').Substring(0,8)); New-Item -ItemType Directory -Path $stage | Out-Null; try { $dirs=@('android-client','pc-server','drivers','platform-tools','dist'); foreach ($d in $dirs) { $src=Join-Path $root $d; if (-not (Test-Path -LiteralPath $src)) { continue }; $dst=Join-Path $stage $d; & robocopy $src $dst /E /XD .gradle .idea build target keystore /XF local.properties keystore.properties config.json '*.log' '*.lnk' /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw ('robocopy failed: ' + $d) } }; if (Test-Path -LiteralPath (Join-Path $root '工具箱.cmd')) { Copy-Item -LiteralPath (Join-Path $root '工具箱.cmd') -Destination $stage }; if (Test-Path -LiteralPath '%OUT%') { Remove-Item -LiteralPath '%OUT%' -Force }; Compress-Archive -Path (Join-Path $stage '*') -DestinationPath '%OUT%' -Force -CompressionLevel Optimal; Write-Host ('[完成] ' + '%OUT%') } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue } }"
+set "PC_PKG_ROOT=%ROOT%"
+set "PC_PKG_OUT=%OUT%"
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $root=$env:PC_PKG_ROOT; $out=$env:PC_PKG_OUT; $stage=Join-Path $env:TEMP ('phone-console-pkg-' + [guid]::NewGuid().ToString('N').Substring(0,8)); New-Item -ItemType Directory -Path $stage | Out-Null; try { $dirs=@('android-client','pc-server','drivers','platform-tools','dist'); foreach ($d in $dirs) { $src=Join-Path $root $d; if (-not (Test-Path -LiteralPath $src)) { continue }; $dst=Join-Path $stage $d; & robocopy $src $dst /E /XD .gradle .idea build target keystore .cxx /XF local.properties keystore.properties config.json '*.log' '*.lnk' '*.bak' /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw ('robocopy failed: ' + $d) } }; foreach ($rf in @('工具箱.cmd','README.MD')) { $rp=Join-Path $root $rf; if (Test-Path -LiteralPath $rp) { Copy-Item -LiteralPath $rp -Destination $stage } }; if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }; Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $out -Force -CompressionLevel Optimal; Write-Host ('[完成] ' + $out) } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue } }"
 echo.
 echo 该文件包含源代码、工具、驱动与产物，可直接发给其他电脑使用。
-echo 复制到新电脑后，重新运行 环境检查 确认 JDK / Maven / Android SDK 即可。
+echo 复制到新电脑后，重新运行 环境检查 确认 JDK 21+ / Maven / Android SDK 即可。
 echo.
 pause
 goto MENU

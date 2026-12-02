@@ -3,19 +3,24 @@ package com.phoneconsole.pc.config;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonSyntaxException;
+import com.phoneconsole.pc.core.KeySimulator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * config.json 的加载、校验与保存。
@@ -23,6 +28,8 @@ import java.util.Set;
  */
 public final class ConfigStore {
 
+    public static final String PASSWORD_MASK = "********";
+    private static final Pattern VALID_COMPONENT_PART = Pattern.compile("^[A-Za-z0-9_.$/]+$");
     private static final Logger log = LoggerFactory.getLogger(ConfigStore.class);
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
@@ -42,6 +49,10 @@ public final class ConfigStore {
 
     public static AppConfig loadOrCreate(Path path) throws IOException {
         if (Files.notExists(path)) {
+            Path parent = path.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
             Files.writeString(path, readTemplate(), StandardCharsets.UTF_8);
             log.info("未找到配置文件，已生成默认配置：{}", path.toAbsolutePath());
         }
@@ -64,13 +75,66 @@ public final class ConfigStore {
         return config;
     }
 
-    /** 写回配置文件（保持格式化输出，便于手工查看） */
+    /** 原子写回配置文件（先写临时文件再替换，避免异常退出导致配置截断） */
     public static void save(Path path, AppConfig config) throws IOException {
-        Files.writeString(path, GSON.toJson(config), StandardCharsets.UTF_8);
+        Path abs = path.toAbsolutePath().normalize();
+        Path parent = abs.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        String json = GSON.toJson(config);
+        if (parent == null) {
+            Files.writeString(abs, json, StandardCharsets.UTF_8);
+            return;
+        }
+        Path temp = Files.createTempFile(parent, abs.getFileName().toString() + ".", ".tmp");
+        try {
+            Files.writeString(temp, json, StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, abs, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(temp, abs, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+                // ignore cleanup failure
+            }
+        }
     }
 
     public static String toJson(AppConfig config) {
         return GSON.toJson(config);
+    }
+
+    public static AppConfig copy(AppConfig config) {
+        if (config == null) {
+            return new AppConfig();
+        }
+        AppConfig cloned = GSON.fromJson(GSON.toJson(config), AppConfig.class);
+        return cloned != null ? cloned : new AppConfig();
+    }
+
+    public static AppConfig redactedCopy(AppConfig config) {
+        AppConfig cloned = copy(config);
+        if (cloned.autoUnlock == null) {
+            cloned.autoUnlock = new AppConfig.AutoUnlock();
+        }
+        if (cloned.autoUnlock.password != null && !cloned.autoUnlock.password.isEmpty()) {
+            cloned.autoUnlock.password = PASSWORD_MASK;
+        } else {
+            cloned.autoUnlock.password = "";
+        }
+        return cloned;
+    }
+
+    public static String toRedactedJson(AppConfig config) {
+        return GSON.toJson(redactedCopy(config));
+    }
+
+    public static boolean isValidComponentPart(String value) {
+        return value != null && !value.isBlank() && VALID_COMPONENT_PART.matcher(value.trim()).matches();
     }
 
     public static boolean isSupportedMediaCommand(String command) {
@@ -97,6 +161,9 @@ public final class ConfigStore {
             config.appBindings = new ArrayList<>();
         }
         for (AppConfig.PageConfig page : config.pages) {
+            if (page == null) {
+                continue;
+            }
             if (page.grid == null) {
                 page.grid = new AppConfig.Grid();
             }
@@ -114,6 +181,10 @@ public final class ConfigStore {
             errors.add("pages 不能为空，至少需要一个页面");
         }
         for (AppConfig.PageConfig page : config.pages) {
+            if (page == null) {
+                errors.add("pages 中包含空页面条目");
+                continue;
+            }
             if (page.id == null || page.id.isBlank()) {
                 errors.add("存在 id 为空的页面");
                 continue;
@@ -132,6 +203,10 @@ public final class ConfigStore {
             }
             Set<String> buttonIds = new HashSet<>();
             for (AppConfig.ButtonConfig button : page.buttons) {
+                if (button == null) {
+                    errors.add("页面 " + page.id + " 包含空按钮条目");
+                    continue;
+                }
                 if (button.id == null || button.id.isBlank()) {
                     errors.add("页面 " + page.id + " 存在 id 为空的按钮");
                     continue;
@@ -153,8 +228,11 @@ public final class ConfigStore {
         }
 
         if (config.defaultPageId == null || !pageIds.contains(config.defaultPageId)) {
-            if (!config.pages.isEmpty() && config.pages.get(0).id != null) {
-                config.defaultPageId = config.pages.get(0).id;
+            for (AppConfig.PageConfig page : config.pages) {
+                if (page != null && page.id != null && !page.id.isBlank()) {
+                    config.defaultPageId = page.id;
+                    break;
+                }
             }
         }
 
@@ -164,6 +242,9 @@ public final class ConfigStore {
         }
         if (network.httpPort < 1 || network.httpPort > 65535) {
             errors.add("network.httpPort 需在 1~65535");
+        }
+        if (network.wsPort == network.httpPort) {
+            errors.add("network.wsPort 与 network.httpPort 不能相同");
         }
         if (network.adbExecutable == null || network.adbExecutable.isBlank()) {
             network.adbExecutable = "adb";
@@ -183,9 +264,11 @@ public final class ConfigStore {
 
         List<AppConfig.AppBinding> validBindings = new ArrayList<>();
         for (AppConfig.AppBinding binding : config.appBindings) {
-            if (binding.process == null || binding.process.isBlank()
+            if (binding == null || binding.process == null || binding.process.isBlank()
                     || binding.pageId == null || !pageIds.contains(binding.pageId)) {
-                log.warn("忽略无效的应用绑定：{} -> {}", binding.process, binding.pageId);
+                log.warn("忽略无效的应用绑定：{} -> {}",
+                        binding == null ? null : binding.process,
+                        binding == null ? null : binding.pageId);
                 continue;
             }
             validBindings.add(binding);
@@ -267,9 +350,19 @@ public final class ConfigStore {
         }
         if (unlock.packageName == null || unlock.packageName.isBlank()) {
             unlock.packageName = "com.phoneconsole.client";
+        } else {
+            unlock.packageName = unlock.packageName.trim();
+            if (!isValidComponentPart(unlock.packageName)) {
+                errors.add("autoUnlock.packageName 包含非法字符");
+            }
         }
         if (unlock.activityName == null || unlock.activityName.isBlank()) {
             unlock.activityName = "com.phoneconsole.client.MainActivity";
+        } else {
+            unlock.activityName = unlock.activityName.trim();
+            if (!isValidComponentPart(unlock.activityName)) {
+                errors.add("autoUnlock.activityName 包含非法字符");
+            }
         }
     }
 
@@ -311,6 +404,12 @@ public final class ConfigStore {
             case "hotkey" -> {
                 if (action.keys == null || action.keys.isEmpty()) {
                     errors.add(where + " 的 hotkey 缺少 keys");
+                } else {
+                    for (String k : action.keys) {
+                        if (k == null || k.isBlank() || !KeySimulator.isSupportedKey(k)) {
+                            errors.add(where + " 包含不支持的按键：" + k);
+                        }
+                    }
                 }
             }
             case "media" -> {
@@ -318,6 +417,22 @@ public final class ConfigStore {
                     errors.add(where + " 的 media 缺少 command");
                 } else if (!MEDIA_COMMANDS.contains(action.command.toLowerCase(Locale.ROOT))) {
                     errors.add(where + " 的媒体命令不受支持：" + action.command);
+                }
+            }
+            case "url" -> {
+                if (action.target == null || action.target.isBlank()) {
+                    errors.add(where + " 的 url 缺少 target");
+                } else {
+                    try {
+                        URI uri = URI.create(action.target.trim());
+                        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                        if ((!"http".equals(scheme) && !"https".equals(scheme))
+                                || uri.getHost() == null || uri.getHost().isBlank()) {
+                            errors.add(where + " 的 url 仅支持完整 http/https 地址：" + action.target);
+                        }
+                    } catch (IllegalArgumentException e) {
+                        errors.add(where + " 的 url 格式无效：" + action.target);
+                    }
                 }
             }
             default -> {

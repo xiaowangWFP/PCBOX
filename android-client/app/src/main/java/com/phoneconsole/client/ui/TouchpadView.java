@@ -60,6 +60,7 @@ public class TouchpadView extends View {
     private float cornerRadiusPx;
     private float dotSpacingPx;
     private float glowRadiusPx;
+    private float[] dotPoints;
     private RadialGradient glowShader;
     private final Matrix glowMatrix = new Matrix();
 
@@ -129,7 +130,9 @@ public class TouchpadView extends View {
         borderPaint.setStrokeWidth(1f * density);
         borderPaint.setColor(borderIdleColor);
 
-        dotPaint.setStyle(Paint.Style.FILL);
+        dotPaint.setStyle(Paint.Style.STROKE);
+        dotPaint.setStrokeCap(Paint.Cap.ROUND);
+        dotPaint.setStrokeWidth(2.6f);
         dotPaint.setColor(ContextCompat.getColor(context, R.color.touchpad_dot));
 
         titlePaint.setColor(ContextCompat.getColor(context, R.color.text_secondary));
@@ -184,6 +187,38 @@ public class TouchpadView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         float inset = borderPaint.getStrokeWidth();
         bounds.set(inset, inset, w - inset, h - inset);
+        rebuildDotGrid(w, h);
+    }
+
+    private void rebuildDotGrid(int w, int h) {
+        if (w <= 0 || h <= 0 || dotSpacingPx <= 0f) {
+            dotPoints = null;
+            return;
+        }
+        float start = dotSpacingPx * 0.75f;
+        float endX = w - start * 0.5f;
+        float endY = h - start * 0.5f;
+        int cols = endX > start ? (int) Math.ceil((endX - start) / dotSpacingPx) : 0;
+        int rows = endY > start ? (int) Math.ceil((endY - start) / dotSpacingPx) : 0;
+        if (cols <= 0 || rows <= 0) {
+            dotPoints = null;
+            return;
+        }
+        float[] pts = new float[cols * rows * 2];
+        int idx = 0;
+        for (float y = start; y < endY; y += dotSpacingPx) {
+            for (float x = start; x < endX; x += dotSpacingPx) {
+                if (idx + 1 < pts.length) {
+                    pts[idx++] = x;
+                    pts[idx++] = y;
+                }
+            }
+        }
+        if (idx == pts.length) {
+            dotPoints = pts;
+        } else {
+            dotPoints = java.util.Arrays.copyOf(pts, idx);
+        }
     }
 
     @Override
@@ -191,12 +226,9 @@ public class TouchpadView extends View {
         super.onDraw(canvas);
         canvas.drawRoundRect(bounds, cornerRadiusPx, cornerRadiusPx, bgPaint);
 
-        // 绘制微弱点阵网格
-        float start = dotSpacingPx * 0.75f;
-        for (float y = start; y < getHeight() - start * 0.5f; y += dotSpacingPx) {
-            for (float x = start; x < getWidth() - start * 0.5f; x += dotSpacingPx) {
-                canvas.drawCircle(x, y, 1.3f, dotPaint);
-            }
+        // 绘制微弱点阵网格（预计算坐标批量绘制，避免每帧嵌套循环）
+        if (dotPoints != null && dotPoints.length >= 2) {
+            canvas.drawPoints(dotPoints, dotPaint);
         }
 
         // 触控光晕
@@ -225,6 +257,7 @@ public class TouchpadView extends View {
                 if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
                 touching = true;
                 multiTouch = false;
+                threeFingerDropped = false;
                 swipeTriggered = false;
                 scrollAccum = 0f;
                 lastX = event.getX();

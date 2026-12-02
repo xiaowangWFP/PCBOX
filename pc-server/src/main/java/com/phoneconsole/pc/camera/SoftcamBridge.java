@@ -1,5 +1,6 @@
 package com.phoneconsole.pc.camera;
 
+import com.phoneconsole.pc.runtime.AppPaths;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
@@ -92,13 +93,19 @@ public final class SoftcamBridge {
                 return candidate.toAbsolutePath().normalize();
             }
         }
-        return null;
+        return AppPaths.resolveExistingFile(
+                "drivers\\softcam\\softcam.dll",
+                "..\\drivers\\softcam\\softcam.dll",
+                "tools\\vcamdroid\\softcam.dll",
+                "..\\tools\\vcamdroid\\softcam.dll");
     }
 
     /** 加载 softcam.dll 并打开指定分辨率的虚拟摄像头句柄（framerate=0 表示来帧即推送，不额外限速） */
     public boolean open(int targetWidth, int targetHeight) {
-        int alignedW = Math.max(4, targetWidth & ~3);
-        int alignedH = Math.max(4, targetHeight & ~3);
+        int clampedW = Math.max(4, Math.min(3840, targetWidth));
+        int clampedH = Math.max(4, Math.min(2160, targetHeight));
+        int alignedW = Math.max(4, clampedW & ~3);
+        int alignedH = Math.max(4, clampedH & ~3);
 
         synchronized (lock) {
             if (cameraHandle != null && width == alignedW && height == alignedH) {

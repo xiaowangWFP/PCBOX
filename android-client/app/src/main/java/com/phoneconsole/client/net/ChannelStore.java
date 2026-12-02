@@ -57,16 +57,33 @@ public final class ChannelStore {
     }
 
     public static List<Channel> load(Context context) {
-        String raw = prefs(context).getString(KEY_LIST, null);
+        return parseChannelsJson(prefs(context).getString(KEY_LIST, null));
+    }
+
+    public static List<Channel> parseChannelsJson(String raw) {
         if (raw == null || raw.isEmpty()) {
             return new ArrayList<>();
         }
         try {
             List<Channel> list = GSON.fromJson(raw, LIST_TYPE);
-            return list == null ? new ArrayList<>() : new ArrayList<>(list);
+            if (list == null) {
+                return new ArrayList<>();
+            }
+            List<Channel> cleaned = new ArrayList<>();
+            for (Channel ch : list) {
+                if (ch != null && ch.host != null && !ch.host.trim().isEmpty()
+                        && ch.port >= 1 && ch.port <= 65535) {
+                    cleaned.add(ch);
+                }
+            }
+            return cleaned;
         } catch (Exception e) {
             return new ArrayList<>();
         }
+    }
+
+    public static String toChannelsJson(List<Channel> channels) {
+        return GSON.toJson(channels);
     }
 
     public static void save(Context context, List<Channel> channels, int selected) {
@@ -75,7 +92,7 @@ public final class ChannelStore {
             index = 0;
         }
         prefs(context).edit()
-                .putString(KEY_LIST, GSON.toJson(channels))
+                .putString(KEY_LIST, toChannelsJson(channels))
                 .putInt(KEY_SELECTED, index)
                 .apply();
     }

@@ -1,10 +1,12 @@
 package com.phoneconsole.pc.net;
 
 import com.phoneconsole.pc.config.AppConfig;
+import com.phoneconsole.pc.config.ConfigStore;
 import com.phoneconsole.pc.runtime.LogBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -98,7 +101,7 @@ public final class AdbAutoUnlockService {
         }
 
         // 先处理有线设备再处理无线设备，确保同一台设备双通道同时在线时不重复解锁
-        List<AdbPortForwarder.Device> ordered = new java.util.ArrayList<>(online);
+        List<AdbPortForwarder.Device> ordered = new ArrayList<>(online);
         ordered.sort((a, b) -> Boolean.compare(a.wireless, b.wireless));
 
         for (AdbPortForwarder.Device device : ordered) {
@@ -111,37 +114,73 @@ public final class AdbAutoUnlockService {
             if (!device.wireless && !cfg.enabled) {
                 continue;
             }
-            boolean shouldTrigger;
+            if (startupOnly && startupConsumed.get()) {
+                break;
+            }
+
+            List<String> wiredHandledSnapshot = List.of();
+            boolean alreadyHandledOrInFlight;
             synchronized (stateLock) {
-                if (handledSerials.contains(device.serial) || inFlightSerials.contains(device.serial)) {
-                    shouldTrigger = false;
-                } else if (device.wireless && isSamePhoneAlreadyHandledViaUsb(device)) {
+                alreadyHandledOrInFlight = handledSerials.contains(device.serial)
+                        || inFlightSerials.contains(device.serial);
+                if (!alreadyHandledOrInFlight && device.wireless) {
+                    List<String> wired = new ArrayList<>();
+                    for (String existing : handledSerials) {
+                        if (!AdbPortForwarder.isWirelessSerial(existing)) {
+                            wired.add(existing);
+                        }
+                    }
+                    wiredHandledSnapshot = wired;
+                }
+            }
+            if (alreadyHandledOrInFlight) {
+                continue;
+            }
+
+            boolean sameAsUsb = !wiredHandledSnapshot.isEmpty()
+                    && isSamePhoneAlreadyHandledViaUsb(device, wiredHandledSnapshot);
+            boolean shouldTrigger = false;
+            synchronized (stateLock) {
+                if (sameAsUsb) {
                     handledSerials.add(device.serial);
-                    shouldTrigger = false;
-                } else {
-                    handledSerials.add(device.serial);
-                    inFlightSerials.add(device.serial);
-                    shouldTrigger = true;
+                } else if (!handledSerials.contains(device.serial) && !inFlightSerials.contains(device.serial)) {
+                    if (!startupOnly || startupConsumed.compareAndSet(false, true)) {
+                        handledSerials.add(device.serial);
+                        inFlightSerials.add(device.serial);
+                        shouldTrigger = true;
+                    }
                 }
             }
             if (!shouldTrigger) {
                 continue;
             }
-            if (startupOnly) {
-                startupConsumed.set(true);
+            try {
+                executor.submit(() -> executeSafely(device, currentConfig(), false));
+            } catch (RejectedExecutionException ignored) {
+                synchronized (stateLock) {
+                    inFlightSerials.remove(device.serial);
+                }
+                break;
             }
-            executor.submit(() -> executeSafely(device, currentConfig(), false));
         }
     }
 
-    private boolean isSamePhoneAlreadyHandledViaUsb(AdbPortForwarder.Device wirelessDevice) {
-        for (String existing : handledSerials) {
-            if (!AdbPortForwarder.isWirelessSerial(existing)) {
-                // 查询无线设备硬件序列号与已处理的 USB 序列号比对，避免同机二次滑屏解锁
-                AdbPortForwarder.Result serialRes = adb.shellOn(wirelessDevice, "getprop ro.serialno");
-                if (serialRes.ok() && existing.equalsIgnoreCase(serialRes.output().trim())) {
-                    return true;
-                }
+    private boolean isSamePhoneAlreadyHandledViaUsb(AdbPortForwarder.Device wirelessDevice, List<String> wiredSerials) {
+        if (wiredSerials.isEmpty()) {
+            return false;
+        }
+        // 查询无线设备硬件序列号与已处理的 USB 序列号比对，避免同机二次滑屏解锁（在 stateLock 外执行 I/O）
+        AdbPortForwarder.Result serialRes = adb.shellOn(wirelessDevice, "getprop ro.serialno");
+        if (!serialRes.ok()) {
+            return false;
+        }
+        String hwSerial = serialRes.output() == null ? "" : serialRes.output().trim();
+        if (hwSerial.isEmpty()) {
+            return false;
+        }
+        for (String existing : wiredSerials) {
+            if (existing.equalsIgnoreCase(hwSerial)) {
+                return true;
             }
         }
         return false;
@@ -182,13 +221,21 @@ public final class AdbAutoUnlockService {
         synchronized (stateLock) {
             inFlightSerials.add(target.serial);
         }
-        Future<String> future = executor.submit(() -> executeSafely(target, cfg, true));
+        Future<UnlockOutcome> future;
         try {
-            String msg = future.get(15, TimeUnit.SECONDS);
-            boolean ok = !needInputPermission;
+            future = executor.submit(() -> executeSafely(target, cfg, true));
+        } catch (RejectedExecutionException e) {
+            synchronized (stateLock) {
+                inFlightSerials.remove(target.serial);
+            }
+            return Map.of("ok", false, "error", "自动解锁服务已停止", "autoUnlock", statusMap());
+        }
+        try {
+            UnlockOutcome outcome = future.get(15, TimeUnit.SECONDS);
+            boolean ok = outcome.ok();
             Map<String, Object> res = new LinkedHashMap<>();
             res.put("ok", ok);
-            res.put(ok ? "message" : "error", msg);
+            res.put(ok ? "message" : "error", outcome.message());
             res.put("autoUnlock", statusMap());
             res.put("checkedAt", probe != null ? probe.checkedAt : System.currentTimeMillis());
             return res;
@@ -254,7 +301,7 @@ public final class AdbAutoUnlockService {
         stateListener.accept(statusMap());
     }
 
-    private String executeSafely(AdbPortForwarder.Device device, AppConfig.AutoUnlock cfg, boolean manualTest) {
+    private UnlockOutcome executeSafely(AdbPortForwarder.Device device, AppConfig.AutoUnlock cfg, boolean manualTest) {
         try {
             if (!manualTest) {
                 sleepQuietly(350);
@@ -266,7 +313,7 @@ public final class AdbAutoUnlockService {
             log.warn(msg, t);
             LogBuffer.get().warn("ADB", msg);
             updateStatus(msg, false);
-            return msg;
+            return new UnlockOutcome(false, false, msg);
         } finally {
             synchronized (stateLock) {
                 inFlightSerials.remove(device.serial);
@@ -274,8 +321,15 @@ public final class AdbAutoUnlockService {
         }
     }
 
-    private String runSequence(AdbPortForwarder.Device device, AppConfig.AutoUnlock cfg) {
+    private UnlockOutcome runSequence(AdbPortForwarder.Device device, AppConfig.AutoUnlock cfg) {
         ScreenState state = probeScreen(device);
+        if (!state.probeOk()) {
+            String msg = "ADB 无法探测设备屏幕状态 [" + device.serial + "]（请确认设备已授权且连接正常）";
+            log.warn(msg);
+            LogBuffer.get().warn("ADB", msg);
+            updateStatus(msg, false);
+            return new UnlockOutcome(false, false, msg);
+        }
         boolean injectBlocked = false;
         boolean wokeScreen = false;
         boolean unlockedNow = false;
@@ -295,7 +349,10 @@ public final class AdbAutoUnlockService {
                 }
             }
             sleepQuietly(500);
-            state = probeScreen(device);
+            ScreenState afterWake = probeScreen(device);
+            if (afterWake.probeOk()) {
+                state = afterWake;
+            }
         }
 
         // 2. 若处于锁屏态则尝试上滑 + 输入密码
@@ -311,7 +368,10 @@ public final class AdbAutoUnlockService {
                     injectBlocked = true;
                 } else {
                     sleepQuietly(500);
-                    state = probeScreen(device);
+                    ScreenState afterSwipe = probeScreen(device);
+                    if (afterSwipe.probeOk()) {
+                        state = afterSwipe;
+                    }
                 }
             }
 
@@ -325,12 +385,18 @@ public final class AdbAutoUnlockService {
                     injectBlocked = true;
                 } else {
                     sleepQuietly(450);
-                    state = probeScreen(device);
+                    ScreenState afterPwd = probeScreen(device);
+                    if (afterPwd.probeOk()) {
+                        state = afterPwd;
+                    }
                     // 若未自动识别位数解锁，再补一次回车确认；已解锁则不发回车避免误触桌面图标
                     if (state.locked) {
                         adb.shellOn(device, "input keyevent 66");
                         sleepQuietly(700);
-                        state = probeScreen(device);
+                        ScreenState afterEnter = probeScreen(device);
+                        if (afterEnter.probeOk()) {
+                            state = afterEnter;
+                        }
                     }
                     if (!state.locked) {
                         unlockedNow = true;
@@ -346,12 +412,16 @@ public final class AdbAutoUnlockService {
         String launchError = "";
         if (cfg.launchApp) {
             String component = buildComponentName(cfg.packageName, cfg.activityName);
-            AdbPortForwarder.Result amRes = adb.shellOn(device,
-                    "am start -W -n " + component + " --ez from_adb_auto true");
-            if (amRes.ok() && !amRes.output().contains("Error:")) {
-                launched = true;
+            if (component == null) {
+                launchError = "包名或 Activity 名包含非法字符";
             } else {
-                launchError = firstLine(amRes.output());
+                AdbPortForwarder.Result amRes = adb.shellOn(device,
+                        "am start -W -n " + component + " --ez from_adb_auto true");
+                if (amRes.ok() && !amRes.output().contains("Error:")) {
+                    launched = true;
+                } else {
+                    launchError = firstLine(amRes.output());
+                }
             }
         }
 
@@ -362,7 +432,7 @@ public final class AdbAutoUnlockService {
             log.warn("{} [{}]", summary, device.serial);
             LogBuffer.get().warn("ADB", "[" + device.serial + "] " + summary);
             updateStatus(summary, true);
-            return summary;
+            return new UnlockOutcome(false, true, summary);
         }
 
         if (state.locked) {
@@ -371,7 +441,7 @@ public final class AdbAutoUnlockService {
             log.warn(summary);
             LogBuffer.get().warn("ADB", summary);
             updateStatus(summary, false);
-            return summary;
+            return new UnlockOutcome(false, false, summary);
         }
 
         String modeLabel = device.wireless ? "无线" : "有线";
@@ -385,7 +455,7 @@ public final class AdbAutoUnlockService {
         log.info(summary);
         LogBuffer.get().info("ADB", summary);
         updateStatus(summary, false);
-        return summary;
+        return new UnlockOutcome(true, false, summary);
     }
 
     private ScreenState probeScreen(AdbPortForwarder.Device device) {
@@ -393,6 +463,9 @@ public final class AdbAutoUnlockService {
                 + " dumpsys window policy | grep -E 'SCREEN_STATE_|showing=|mIsShowing=';"
                 + " dumpsys trust | grep -E 'deviceLocked='; true";
         AdbPortForwarder.Result res = adb.shellOn(device, cmd);
+        if (!res.ok()) {
+            return new ScreenState(false, false, false);
+        }
         String out = res.output() != null ? res.output() : "";
 
         boolean awake = out.contains("mWakefulness=Awake")
@@ -401,7 +474,7 @@ public final class AdbAutoUnlockService {
         boolean locked = containsFlag(out, "showing=true")
                 || containsFlag(out, "mIsShowing=true")
                 || containsFlag(out, "deviceLocked=1");
-        return new ScreenState(awake, locked);
+        return new ScreenState(true, awake, locked);
     }
 
     private int[] queryScreenSize(AdbPortForwarder.Device device) {
@@ -447,9 +520,12 @@ public final class AdbAutoUnlockService {
         return "'" + value.replace("'", "'\"'\"'") + "'";
     }
 
-    private static String buildComponentName(String pkg, String act) {
+    static String buildComponentName(String pkg, String act) {
         String p = hasText(pkg) ? pkg.trim() : "com.phoneconsole.client";
         String a = hasText(act) ? act.trim() : "com.phoneconsole.client.MainActivity";
+        if (!ConfigStore.isValidComponentPart(p) || !ConfigStore.isValidComponentPart(a)) {
+            return null;
+        }
         return p + "/" + a;
     }
 
@@ -490,6 +566,9 @@ public final class AdbAutoUnlockService {
         }
     }
 
-    private record ScreenState(boolean awake, boolean locked) {
+    private record ScreenState(boolean probeOk, boolean awake, boolean locked) {
+    }
+
+    private record UnlockOutcome(boolean ok, boolean needInputPermission, String message) {
     }
 }

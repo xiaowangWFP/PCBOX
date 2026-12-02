@@ -20,6 +20,7 @@ import com.phoneconsole.client.R;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Tactile Obsidian 触控键帽适配器（可渐进替换或直接复用）：
@@ -105,6 +106,18 @@ public class TactileDeckAdapter extends RecyclerView.Adapter<TactileDeckAdapter.
     @Override
     public int getItemCount() {
         return items.size();
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull KeyViewHolder holder) {
+        super.onViewRecycled(holder);
+        holder.stopHoldRepeat();
+    }
+
+    @Override
+    public void onViewDetachedFromWindow(@NonNull KeyViewHolder holder) {
+        super.onViewDetachedFromWindow(holder);
+        holder.stopHoldRepeat();
     }
 
     final class KeyViewHolder extends RecyclerView.ViewHolder {
@@ -226,7 +239,7 @@ public class TactileDeckAdapter extends RecyclerView.Adapter<TactileDeckAdapter.
         }
 
         private int resolveIcon(@NonNull String id) {
-            String lower = id.toLowerCase();
+            String lower = id.toLowerCase(Locale.ROOT);
             if (lower.contains("mic")) return R.drawable.ic_mic;
             if (lower.contains("vol") || lower.contains("mute")) return R.drawable.ic_volume;
             return R.drawable.ic_key_default;

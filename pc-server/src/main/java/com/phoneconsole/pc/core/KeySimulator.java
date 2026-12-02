@@ -36,14 +36,27 @@ public final class KeySimulator {
         }
         int[] codes = new int[keys.size()];
         for (int i = 0; i < keys.size(); i++) {
-            codes[i] = vkOf(keys.get(i));
+            int code = vkOf(keys.get(i));
+            if (code == KeyEvent.VK_UNDEFINED) {
+                throw new IllegalArgumentException("无法识别的按键：" + keys.get(i));
+            }
+            codes[i] = code;
         }
         Robot r = robot();
-        for (int code : codes) {
-            r.keyPress(code);
-        }
-        for (int i = codes.length - 1; i >= 0; i--) {
-            r.keyRelease(codes[i]);
+        int pressedCount = 0;
+        try {
+            for (int code : codes) {
+                r.keyPress(code);
+                pressedCount++;
+            }
+        } finally {
+            for (int i = pressedCount - 1; i >= 0; i--) {
+                try {
+                    r.keyRelease(codes[i]);
+                } catch (RuntimeException releaseEx) {
+                    log.warn("释放按键失败（code={}）：{}", codes[i], releaseEx.getMessage());
+                }
+            }
         }
     }
 
@@ -184,8 +197,19 @@ public final class KeySimulator {
         return robot;
     }
 
-    private static int vkOf(String key) {
-        String k = key == null ? "" : key.trim().toLowerCase();
+    public static boolean isSupportedKey(String key) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        try {
+            return vkOf(key) != KeyEvent.VK_UNDEFINED;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    static int vkOf(String key) {
+        String k = key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
         return switch (k) {
             case "ctrl", "control" -> KeyEvent.VK_CONTROL;
             case "shift" -> KeyEvent.VK_SHIFT;
@@ -194,18 +218,30 @@ public final class KeySimulator {
             case "esc", "escape" -> KeyEvent.VK_ESCAPE;
             case "tab" -> KeyEvent.VK_TAB;
             case "enter", "return" -> KeyEvent.VK_ENTER;
-            case "space" -> KeyEvent.VK_SPACE;
+            case "space", "spacebar" -> KeyEvent.VK_SPACE;
             case "backspace" -> KeyEvent.VK_BACK_SPACE;
             case "delete", "del" -> KeyEvent.VK_DELETE;
-            case "insert" -> KeyEvent.VK_INSERT;
+            case "insert", "ins" -> KeyEvent.VK_INSERT;
             case "up" -> KeyEvent.VK_UP;
             case "down" -> KeyEvent.VK_DOWN;
             case "left" -> KeyEvent.VK_LEFT;
             case "right" -> KeyEvent.VK_RIGHT;
             case "home" -> KeyEvent.VK_HOME;
             case "end" -> KeyEvent.VK_END;
-            case "pageup" -> KeyEvent.VK_PAGE_UP;
-            case "pagedown" -> KeyEvent.VK_PAGE_DOWN;
+            case "pageup", "pgup" -> KeyEvent.VK_PAGE_UP;
+            case "pagedown", "pgdn" -> KeyEvent.VK_PAGE_DOWN;
+            case "prtsc", "printscreen" -> KeyEvent.VK_PRINTSCREEN;
+            case "capslock" -> KeyEvent.VK_CAPS_LOCK;
+            case "numlock" -> KeyEvent.VK_NUM_LOCK;
+            case "scrolllock" -> KeyEvent.VK_SCROLL_LOCK;
+            case "pause" -> KeyEvent.VK_PAUSE;
+            case "minus" -> KeyEvent.VK_MINUS;
+            case "equals" -> KeyEvent.VK_EQUALS;
+            case "comma" -> KeyEvent.VK_COMMA;
+            case "period" -> KeyEvent.VK_PERIOD;
+            case "slash" -> KeyEvent.VK_SLASH;
+            case "backslash" -> KeyEvent.VK_BACK_SLASH;
+            case "semicolon" -> KeyEvent.VK_SEMICOLON;
             default -> functionKey(k);
         };
     }
@@ -215,7 +251,10 @@ public final class KeySimulator {
             return KeyEvent.VK_F1 + (Integer.parseInt(k.substring(1)) - 1);
         }
         if (k.length() == 1) {
-            return KeyEvent.getExtendedKeyCodeForChar(Character.toUpperCase(k.charAt(0)));
+            int code = KeyEvent.getExtendedKeyCodeForChar(Character.toUpperCase(k.charAt(0)));
+            if (code != KeyEvent.VK_UNDEFINED && (code & 0x01000000) == 0) {
+                return code;
+            }
         }
         throw new IllegalArgumentException("无法识别的按键：" + k);
     }

@@ -22,7 +22,7 @@ public class AppConfig {
         public int wsPort = 8500;
         public int httpPort = 8501;
         public String adbExecutable = "adb";
-        public long reversePollMs = 3000;
+        public long reversePollMs = 10000;
     }
 
     /**

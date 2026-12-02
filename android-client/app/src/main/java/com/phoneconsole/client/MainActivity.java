@@ -38,6 +38,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
+import androidx.core.view.ViewCompat;
 
 import com.google.gson.JsonObject;
 import com.phoneconsole.client.camera.CameraPanelController;
@@ -62,6 +63,8 @@ import com.phoneconsole.client.ui.WindowInsetsHelper;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -90,13 +93,18 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     private static final String KEY_HOTKEY_BAR = "show_hotkey_bar";
     private static final String KEY_KEEP_SCREEN_ON = "keep_screen_on";
 
-    private static final Map<String, String> MEDIA_BUTTON_ALIAS = Map.of(
-            "media_vol_up", "btn_vol_up",
-            "media_vol_down", "btn_vol_down",
-            "media_mute", "btn_mute",
-            "media_prev", "btn_prev",
-            "media_play", "btn_play",
-            "media_next", "btn_next");
+    private static final Map<String, String> MEDIA_BUTTON_ALIAS;
+
+    static {
+        Map<String, String> alias = new HashMap<>();
+        alias.put("media_vol_up", "btn_vol_up");
+        alias.put("media_vol_down", "btn_vol_down");
+        alias.put("media_mute", "btn_mute");
+        alias.put("media_prev", "btn_prev");
+        alias.put("media_play", "btn_play");
+        alias.put("media_next", "btn_next");
+        MEDIA_BUTTON_ALIAS = Collections.unmodifiableMap(alias);
+    }
 
     private static final Set<String> HIDDEN_SERVER_BUTTON_IDS = new HashSet<>(Arrays.asList(
             "btn_mute", "btn_vol_down", "btn_vol_up", "btn_prev", "btn_play", "btn_next", "btn_alt_tab"));
@@ -231,13 +239,17 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     private Spinner spinnerMonitors;
     private View tpTouchArea;
     private Surface screenSurface;
-    private H264Decoder h264Decoder;
-    private boolean touchpadSplitScreen;
+    private volatile H264Decoder h264Decoder;
+    private volatile boolean touchpadSplitScreen;
     private boolean showHotkeyBar = true;
     private boolean firstFrame;
     private boolean suppressMonitorCallback;
     private final List<ScreenDevicesMessage.Device> monitors = new ArrayList<>();
     private int selectedMonitor = -1;
+    private String screenErrorHint;
+    private String screenErrorMeta;
+    private boolean resumeStreamOnStart;
+    private AlertDialog activeDialog;
 
     // 同步桌面端自定义按键列表（用于快捷键横条追加）
     private final List<ButtonItem> serverCustomButtons = new ArrayList<>();
@@ -300,7 +312,7 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     private ActivityResultLauncher<Intent> scanLauncher;
 
     private ConnectionManager connection;
-    private String currentPage = PAGE_OVERVIEW;
+    private volatile String currentPage = PAGE_OVERVIEW;
     private boolean connected;
     private boolean screenAllowed;
     private boolean streaming;
@@ -336,7 +348,9 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                 });
 
         bindViews();
-        WindowInsetsHelper.attach(this, rootContainer, topBar, pageContainer, bottomNavBar, sideNavRail);
+        WindowInsetsHelper.attach(
+                this, rootContainer, topBar, pageContainer,
+                bottomNavBar, sideNavRail, sheetThemeCard, sheetSettingsCard);
 
         setupNavigation();
         setupOverviewPage();
@@ -370,6 +384,10 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                     closeSettingsSheet();
                     return;
                 }
+                if (touchpadController != null && touchpadController.isSettingsPanelOpen()) {
+                    touchpadController.closeSettingsPanel();
+                    return;
+                }
                 if (fullscreen) {
                     exitFullscreen();
                     return;
@@ -378,6 +396,32 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                 getOnBackPressedDispatcher().onBackPressed();
             }
         });
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (cameraPanelController != null) {
+            cameraPanelController.setAppForeground(true);
+        }
+        if (resumeStreamOnStart) {
+            resumeStreamOnStart = false;
+            if (PAGE_TOUCHPAD.equals(currentPage) && touchpadSplitScreen && connected && screenAllowed) {
+                startStream();
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (cameraPanelController != null) {
+            cameraPanelController.setAppForeground(false);
+        }
+        if (streaming || streamRequested) {
+            resumeStreamOnStart = true;
+            stopStream();
+        }
+        super.onStop();
     }
 
     @Override
@@ -415,11 +459,16 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
 
+        boolean themeOpen = sheetThemeBackdrop != null && sheetThemeBackdrop.getVisibility() == View.VISIBLE;
+        boolean settingsOpen = sheetSettingsBackdrop != null && sheetSettingsBackdrop.getVisibility() == View.VISIBLE;
+
+        dismissActiveDialog();
         handler.removeCallbacks(clearConfirmRunnable);
         armedConfirmBtn = null;
         if (h264Decoder != null) {
             h264Decoder.stop();
         }
+        screenSurface = null;
         if (touchpadController != null) {
             touchpadController.destroy();
         }
@@ -429,7 +478,9 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
 
         setContentView(R.layout.activity_main);
         bindViews();
-        WindowInsetsHelper.attach(this, rootContainer, topBar, pageContainer, bottomNavBar, sideNavRail);
+        WindowInsetsHelper.attach(
+                this, rootContainer, topBar, pageContainer,
+                bottomNavBar, sideNavRail, sheetThemeCard, sheetSettingsCard);
 
         setupNavigation();
         setupOverviewPage();
@@ -453,11 +504,18 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         updateScreenUi();
         renderSessionDetail();
         rebuildQuickHotkeyBar();
+
+        if (themeOpen) {
+            openThemeSheet();
+        } else if (settingsOpen) {
+            openSettingsSheet();
+        }
     }
 
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        dismissActiveDialog();
         stopStream();
         if (touchpadController != null) {
             touchpadController.destroy();
@@ -469,9 +527,35 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             cameraPanelController.destroy();
         }
         if (connection != null) {
-            connection.stop();
+            connection.shutdown();
         }
         super.onDestroy();
+    }
+
+    private void dismissActiveDialog() {
+        if (activeDialog != null) {
+            try {
+                activeDialog.dismiss();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            activeDialog = null;
+        }
+    }
+
+    private void showManagedDialog(@NonNull AlertDialog dialog) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        dismissActiveDialog();
+        activeDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeDialog == dialog) {
+                activeDialog = null;
+            }
+        });
+        dialog.setOnShowListener(d -> ThemeManager.styleAlertDialog(dialog, currentTheme));
+        dialog.show();
     }
 
     // ---------------- 视图绑定 ----------------
@@ -970,29 +1054,39 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         });
 
         if (surfaceScreen != null) {
-            surfaceScreen.getHolder().addCallback(new SurfaceHolder.Callback() {
+            final SurfaceView boundSurfaceView = surfaceScreen;
+            final H264Decoder boundDecoder = h264Decoder;
+            boundSurfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
+                    if (surfaceScreen != boundSurfaceView) {
+                        return;
+                    }
                     screenSurface = holder.getSurface();
                     applyScreenAspect();
-                    if ((streamRequested || streaming) && !h264Decoder.isRunning()
+                    if ((streamRequested || streaming) && boundDecoder != null && !boundDecoder.isRunning()
                             && screenSurface != null && screenSurface.isValid()) {
-                        h264Decoder.start(screenSurface, streamWidth, streamHeight, streamFps);
+                        boundDecoder.start(screenSurface, streamWidth, streamHeight, streamFps);
                     }
                 }
 
                 @Override
                 public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    if (surfaceScreen != boundSurfaceView) {
+                        return;
+                    }
                     screenSurface = holder.getSurface();
                     applyScreenAspect();
                 }
 
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
-                    if (h264Decoder != null) {
-                        h264Decoder.stop();
+                    if (boundDecoder != null) {
+                        boundDecoder.stop();
                     }
-                    screenSurface = null;
+                    if (screenSurface == holder.getSurface()) {
+                        screenSurface = null;
+                    }
                 }
             });
         }
@@ -1671,7 +1765,7 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         if (etPcUnlockPwd != null) {
             etPcUnlockPwd.setText("");
         }
-        Toast.makeText(this, clearPassword ? "已请求清空 PC 侧锁屏密码" : "已同步唤醒与无线设置到 PC",
+        Toast.makeText(this, clearPassword ? "已请求清空 PC 侧锁屏密码…" : "已发送设置到 PC…",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -1767,19 +1861,11 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             String host = "127.0.0.1";
             int port = Integer.parseInt(DEFAULT_PORT);
             String endpoint = connection == null ? null : connection.getLanEndpoint();
-            if (endpoint != null && !endpoint.isEmpty()) {
-                String body = endpoint.replaceFirst("^wss?://", "");
-                int idx = body.lastIndexOf(':');
-                if (idx > 0) {
-                    host = body.substring(0, idx);
-                    try {
-                        port = Integer.parseInt(body.substring(idx + 1));
-                    } catch (NumberFormatException ignored) {
-                        port = Integer.parseInt(DEFAULT_PORT);
-                    }
-                } else if (!body.isEmpty()) {
-                    host = body;
-                }
+            ConnectionManager.EndpointParts parsed = ConnectionManager.parseEndpoint(
+                    endpoint, null, port);
+            if (parsed != null) {
+                host = parsed.host;
+                port = parsed.port;
             }
             channels.add(new ChannelStore.Channel("默认通道", host, port));
         }
@@ -1842,32 +1928,29 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     }
 
     private void saveAndReconnect() {
-        String host = etServerHost.getText().toString().trim().replaceFirst("^wss?://", "");
-        String portText = etServerPort.getText().toString().trim();
-        if (host.isEmpty() || host.matches(".*\\s+.*")) {
-            Toast.makeText(this, "请填写有效服务端地址", Toast.LENGTH_SHORT).show();
+        String rawHost = etServerHost.getText().toString();
+        String portText = etServerPort.getText().toString();
+        ConnectionManager.EndpointParts parts = ConnectionManager.parseEndpoint(
+                rawHost, portText, Integer.parseInt(DEFAULT_PORT));
+        if (parts == null) {
+            Toast.makeText(this, "请填写有效服务端地址与端口（1~65535）", Toast.LENGTH_SHORT).show();
             return;
         }
-        int port;
-        try {
-            port = portText.isEmpty() ? Integer.parseInt(DEFAULT_PORT) : Integer.parseInt(portText);
-        } catch (NumberFormatException e) {
-            Toast.makeText(this, "端口需为数字", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (port < 1 || port > 65535) {
-            Toast.makeText(this, "端口需在 1~65535", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        ChannelStore.Channel channel = channels.get(channelIndex);
-        channel.host = host;
-        channel.port = port;
-        if (channel.name == null || channel.name.trim().isEmpty()) {
-            channel.name = host;
+        if (channels.isEmpty()) {
+            channels.add(new ChannelStore.Channel(parts.host, parts.host, parts.port));
+            channelIndex = 0;
+        } else {
+            channelIndex = Math.max(0, Math.min(channelIndex, channels.size() - 1));
+            ChannelStore.Channel channel = channels.get(channelIndex);
+            channel.host = parts.host;
+            channel.port = parts.port;
+            if (channel.name == null || channel.name.trim().isEmpty()) {
+                channel.name = parts.host;
+            }
         }
         ChannelStore.save(this, channels, channelIndex);
         renderChannelSpinner();
-        connection.setLanEndpoint(normalizeEndpoint(host + ":" + port));
+        connection.setLanEndpoint(parts.toWsUrl());
         connection.reconnect();
         if (tvSessionDetail != null) {
             tvSessionDetail.setText("已保存并重新连接…");
@@ -1882,50 +1965,54 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
 
         EditText nameInput = new EditText(this);
         nameInput.setHint("名称（可留空）");
+        ThemeManager.styleInput(nameInput, currentTheme);
         EditText hostInput = new EditText(this);
         hostInput.setHint("地址，例如 192.168.1.10");
         hostInput.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        ThemeManager.styleInput(hostInput, currentTheme);
         EditText portInput = new EditText(this);
         portInput.setHint("端口，默认 " + DEFAULT_PORT);
         portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        ThemeManager.styleInput(portInput, currentTheme);
+
+        LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fieldLp.topMargin = ThemeManager.dp(this, 8);
+        nameInput.setLayoutParams(fieldLp);
+        hostInput.setLayoutParams(fieldLp);
+        portInput.setLayoutParams(fieldLp);
 
         box.addView(nameInput);
         box.addView(hostInput);
         box.addView(portInput);
 
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("添加通道")
                 .setView(box)
                 .setNegativeButton("取消", null)
-                .setPositiveButton("保存", (dialog, which) -> {
-                    String host = hostInput.getText().toString().trim().replaceFirst("^wss?://", "");
-                    if (host.isEmpty() || host.matches(".*\\s+.*")) {
-                        Toast.makeText(this, "请填写有效地址", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    int port;
-                    try {
-                        String text = portInput.getText().toString().trim();
-                        port = text.isEmpty() ? Integer.parseInt(DEFAULT_PORT) : Integer.parseInt(text);
-                    } catch (NumberFormatException e) {
-                        Toast.makeText(this, "端口需为数字", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (port < 1 || port > 65535) {
-                        Toast.makeText(this, "端口需在 1~65535", Toast.LENGTH_SHORT).show();
+                .setPositiveButton("保存", (d, which) -> {
+                    ConnectionManager.EndpointParts parts = ConnectionManager.parseEndpoint(
+                            hostInput.getText().toString(),
+                            portInput.getText().toString(),
+                            Integer.parseInt(DEFAULT_PORT));
+                    if (parts == null) {
+                        Toast.makeText(this, "请填写有效地址与端口（1~65535）", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     String name = nameInput.getText().toString().trim();
-                    ChannelStore.Channel added = new ChannelStore.Channel(name.isEmpty() ? host : name, host, port);
+                    ChannelStore.Channel added = new ChannelStore.Channel(
+                            name.isEmpty() ? parts.host : name, parts.host, parts.port);
                     channels.add(added);
                     channelIndex = channels.size() - 1;
                     ChannelStore.save(this, channels, channelIndex);
                     renderChannelSpinner();
-                    if (connection != null && !"127.0.0.1".equals(host) && !"localhost".equalsIgnoreCase(host)) {
-                        connection.setLanEndpoint(added.endpoint());
+                    if (connection != null && !"127.0.0.1".equals(parts.host)
+                            && !"localhost".equalsIgnoreCase(parts.host)) {
+                        connection.setLanEndpoint(parts.toWsUrl());
                     }
                 })
-                .show();
+                .create();
+        showManagedDialog(dialog);
     }
 
     private void deleteCurrentChannel() {
@@ -1933,6 +2020,7 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             Toast.makeText(this, "至少保留一个通道", Toast.LENGTH_SHORT).show();
             return;
         }
+        channelIndex = Math.max(0, Math.min(channelIndex, channels.size() - 1));
         channels.remove(channelIndex);
         channelIndex = Math.max(0, channelIndex - 1);
         ChannelStore.save(this, channels, channelIndex);
@@ -1950,38 +2038,17 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             Toast.makeText(this, "二维码内容为空", Toast.LENGTH_SHORT).show();
             return;
         }
-        String body = raw.trim().replaceFirst("^wss?://", "");
-        int slash = body.indexOf('/');
-        if (slash > 0) {
-            body = body.substring(0, slash);
-        }
-        String host = body;
-        String portText = DEFAULT_PORT;
-        int idx = body.lastIndexOf(':');
-        if (idx > 0) {
-            host = body.substring(0, idx);
-            portText = body.substring(idx + 1);
-        }
-        if (host.isEmpty() || host.matches(".*\\s+.*") || !portText.matches("\\d+")) {
+        ConnectionManager.EndpointParts parts = ConnectionManager.parseEndpoint(
+                raw, null, Integer.parseInt(DEFAULT_PORT));
+        if (parts == null) {
             Toast.makeText(this, "无法识别的二维码：" + raw, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        int port;
-        try {
-            port = Integer.parseInt(portText);
-        } catch (NumberFormatException e) {
-            Toast.makeText(this, "端口无效：" + portText, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (port < 1 || port > 65535) {
-            Toast.makeText(this, "端口需在 1~65535：" + port, Toast.LENGTH_SHORT).show();
             return;
         }
 
         int found = -1;
         for (int i = 0; i < channels.size(); i++) {
             ChannelStore.Channel channel = channels.get(i);
-            if (host.equals(channel.host) && port == channel.port) {
+            if (parts.host.equals(channel.host) && parts.port == channel.port) {
                 found = i;
                 break;
             }
@@ -1989,15 +2056,15 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         if (found >= 0) {
             channelIndex = found;
         } else {
-            channels.add(new ChannelStore.Channel("扫码 " + host, host, port));
+            channels.add(new ChannelStore.Channel("扫码 " + parts.host, parts.host, parts.port));
             channelIndex = channels.size() - 1;
         }
         ChannelStore.save(this, channels, channelIndex);
         renderChannelSpinner();
-        connection.setLanEndpoint(normalizeEndpoint(host + ":" + port));
+        connection.setLanEndpoint(parts.toWsUrl());
         connection.reconnect();
         if (tvSessionDetail != null) {
-            tvSessionDetail.setText("已扫码并连接 " + host + ":" + port);
+            tvSessionDetail.setText("已扫码并连接 " + parts.host + ":" + parts.port);
         }
     }
 
@@ -2118,18 +2185,21 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
     @Override
     public void onConnectionChanged(boolean connected, String mode, String endpoint) {
         this.connected = connected;
-        renderConnStatus();
         displaySelectionSent = false;
+        screenErrorHint = null;
+        screenErrorMeta = null;
         if (!connected) {
             transport = "lan";
             screenAllowed = false;
             streaming = false;
             streamRequested = false;
+            exitFullscreen();
             stopDecoder();
             if (fpsSparkline != null) {
                 fpsSparkline.clearSamples();
             }
         } else {
+            transport = "ADB".equals(mode) ? "usb" : "lan";
             if (!selectedDisplayId.isEmpty() && connection != null) {
                 displaySelectionSent = true;
                 connection.sendSelectDisplay(selectedDisplayId);
@@ -2138,6 +2208,7 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                 cameraPanelController.onConnected();
             }
         }
+        renderConnStatus();
         updateScreenUi();
         renderSessionDetail();
         renderUsbUnlockUi();
@@ -2167,37 +2238,35 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             screenAllowed = false;
             streaming = false;
             streamRequested = false;
+            screenErrorMeta = "需 USB 连接";
+            screenErrorHint = "服务端拒绝：屏幕监视需要 USB 连接";
+            exitFullscreen();
             stopDecoder();
-            if (tvScreenMeta != null) tvScreenMeta.setText("需 USB 连接");
-            if (tvScreenHint != null) tvScreenHint.setText("服务端拒绝：屏幕监视需要 USB 连接");
         } else if ("encoder_unavailable".equals(reason) || "encoder_error".equals(reason)) {
             streaming = false;
             streamRequested = false;
+            screenErrorHint = "encoder_unavailable".equals(reason)
+                    ? "服务端未找到 ffmpeg，请检查 PC 端 config.json"
+                    : "H.264 编码器启动失败，请查看 PC 服务端日志";
+            screenErrorMeta = "推流不可用";
+            exitFullscreen();
             stopDecoder();
-            if (tvScreenHint != null) {
-                tvScreenHint.setVisibility(View.VISIBLE);
-                tvScreenHint.setText("encoder_unavailable".equals(reason)
-                        ? "服务端未找到 ffmpeg，请检查 PC 端 config.json"
-                        : "H.264 编码器启动失败，请查看 PC 服务端日志");
-            }
-            if (tvScreenMeta != null) tvScreenMeta.setText("推流不可用");
         } else if (state.streaming) {
+            screenErrorHint = null;
+            screenErrorMeta = null;
             applyStreamFormat(state.width, state.height, state.fps);
             streaming = true;
             streamRequested = false;
             actualFps = 0;
             streamKbps = 0;
             firstFrame = false;
-            if (tvScreenHint != null) {
-                tvScreenHint.setVisibility(View.VISIBLE);
-                tvScreenHint.setText("正在等待 H.264 关键帧…");
-            }
-            if (screenSurface != null && screenSurface.isValid()) {
+            if (screenSurface != null && screenSurface.isValid() && h264Decoder != null) {
                 h264Decoder.start(screenSurface, streamWidth, streamHeight, streamFps);
             }
         } else {
             streaming = false;
             streamRequested = false;
+            exitFullscreen();
             stopDecoder();
         }
         updateScreenUi();
@@ -2205,11 +2274,11 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
 
     @Override
     public void onScreenStats(double actualFps, int kbps, int width, int height, int fps) {
-        if (width > 0 && height > 0 && (width != streamWidth || height != streamHeight)) {
-            applyStreamFormat(width, height, fps);
-            restartDecoder();
-        } else {
-            applyStreamFormat(0, 0, fps);
+        boolean resized = width > 0 && height > 0 && (width != streamWidth || height != streamHeight);
+        applyStreamFormat(width, height, fps);
+        if (resized && streaming && h264Decoder != null && !h264Decoder.isRunning()
+                && screenSurface != null && screenSurface.isValid()) {
+            h264Decoder.start(screenSurface, streamWidth, streamHeight, streamFps);
         }
         this.actualFps = actualFps;
         this.streamKbps = kbps;
@@ -2231,12 +2300,12 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
 
     @Override
     public void onScreenFrame(byte[] data) {
-        if (!PAGE_TOUCHPAD.equals(currentPage) || !touchpadSplitScreen || data == null || data.length == 0) {
+        H264Decoder decoder = h264Decoder;
+        if (!PAGE_TOUCHPAD.equals(currentPage) || !touchpadSplitScreen
+                || data == null || data.length == 0 || decoder == null) {
             return;
         }
-        if (h264Decoder != null) {
-            h264Decoder.feed(data);
-        }
+        decoder.feed(data);
     }
 
     @Override
@@ -2253,6 +2322,21 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         }
         this.usbUnlockState = state;
         renderUsbUnlockUi();
+    }
+
+    @Override
+    public void onUsbUnlockResult(ConnectionManager.UsbUnlockResult result) {
+        if (result == null) {
+            return;
+        }
+        String msg = result.message != null && !result.message.trim().isEmpty()
+                ? result.message.trim()
+                : (result.ok ? "操作成功" : "操作失败");
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        if (!result.ok && tvUsbUnlockStatus != null) {
+            tvUsbUnlockStatus.setText(msg);
+            tvUsbUnlockStatus.setTextColor(currentTheme.danger);
+        }
     }
 
     // ---------------- 状态栏 / 显示器 / 投屏实现 ----------------
@@ -2297,7 +2381,8 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                 if (tvFpsSub != null) {
                     String hz = telemetry.displayHz > 0
                             ? String.format(Locale.ROOT, "%.0fHz · ", telemetry.displayHz) : "";
-                    String src = "app".equals(telemetry.fpsSource) ? "前台应用" : "桌面合成";
+                    String src = ("foreground".equals(telemetry.fpsSource) || "app".equals(telemetry.fpsSource))
+                            ? "前台应用" : "桌面合成";
                     tvFpsSub.setText(hz + src);
                 }
                 if (fpsSparkline != null) {
@@ -2330,31 +2415,35 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             Toast.makeText(this, "还没有收到显示器列表", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] items = new String[lastDisplays.size()];
+        final List<TelemetryMessage.DisplayInfo> snapshot = new ArrayList<>(lastDisplays);
+        String[] items = new String[snapshot.size()];
         int checked = 0;
-        for (int i = 0; i < lastDisplays.size(); i++) {
-            TelemetryMessage.DisplayInfo display = lastDisplays.get(i);
+        for (int i = 0; i < snapshot.size(); i++) {
+            TelemetryMessage.DisplayInfo display = snapshot.get(i);
             items[i] = (display.primary ? "主屏" : "显示器")
                     + " · " + display.width + "×" + display.height + " · " + display.hz + " Hz";
             if (display.id != null && display.id.equals(selectedDisplayId)) {
                 checked = i;
             }
         }
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("选择显示器")
-                .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    TelemetryMessage.DisplayInfo display = lastDisplays.get(which);
-                    selectedDisplayId = display.id == null ? "" : display.id;
-                    getSharedPreferences("display_prefs", MODE_PRIVATE)
-                            .edit().putString("selected_display", selectedDisplayId).apply();
-                    if (connection != null) {
-                        connection.sendSelectDisplay(selectedDisplayId);
-                        displaySelectionSent = true;
+                .setSingleChoiceItems(items, checked, (d, which) -> {
+                    if (which >= 0 && which < snapshot.size()) {
+                        TelemetryMessage.DisplayInfo display = snapshot.get(which);
+                        selectedDisplayId = display.id == null ? "" : display.id;
+                        getSharedPreferences("display_prefs", MODE_PRIVATE)
+                                .edit().putString("selected_display", selectedDisplayId).apply();
+                        if (connection != null) {
+                            connection.sendSelectDisplay(selectedDisplayId);
+                            displaySelectionSent = true;
+                        }
                     }
-                    dialog.dismiss();
+                    d.dismiss();
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        showManagedDialog(dialog);
     }
 
     private void rebuildMonitorSpinner() {
@@ -2384,8 +2473,16 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         }
         selectedMonitor = id;
         if (streaming || streamRequested) {
-            stopStream();
-            startStream();
+            streamRequested = true;
+            actualFps = 0;
+            streamKbps = 0;
+            firstFrame = false;
+            screenErrorHint = null;
+            screenErrorMeta = null;
+            if (connection != null) {
+                connection.sendScreenControl(true, selectedMonitor);
+            }
+            updateScreenUi();
         }
     }
 
@@ -2425,18 +2522,6 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         }
     }
 
-    private void restartDecoder() {
-        if (!streaming || screenSurface == null || !screenSurface.isValid()) {
-            return;
-        }
-        firstFrame = false;
-        if (tvScreenHint != null) {
-            tvScreenHint.setVisibility(View.VISIBLE);
-            tvScreenHint.setText("画面参数已更新，正在等待关键帧…");
-        }
-        h264Decoder.start(screenSurface, streamWidth, streamHeight, streamFps);
-    }
-
     private String streamFormat() {
         return streamWidth + "×" + streamHeight + "@" + streamFps;
     }
@@ -2463,15 +2548,14 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         actualFps = 0;
         streamKbps = 0;
         firstFrame = false;
-        if (tvScreenHint != null) {
-            tvScreenHint.setVisibility(View.VISIBLE);
-            tvScreenHint.setText("正在启动 H.264 编码…");
-        }
+        screenErrorHint = null;
+        screenErrorMeta = null;
         connection.sendScreenControl(true, selectedMonitor);
         updateScreenUi();
     }
 
     private void stopStream() {
+        exitFullscreen();
         if (connection != null && (streamRequested || streaming)) {
             connection.sendScreenControl(false);
         }
@@ -2479,6 +2563,8 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         streaming = false;
         actualFps = 0;
         streamKbps = 0;
+        screenErrorHint = null;
+        screenErrorMeta = null;
         stopDecoder();
         updateScreenUi();
     }
@@ -2520,7 +2606,9 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         if (surfaceScreen != null) surfaceScreen.setVisibility(View.GONE);
         if (tvScreenHint != null) {
             tvScreenHint.setVisibility(View.VISIBLE);
-            if (!connected) {
+            if (screenErrorHint != null && !screenErrorHint.isEmpty()) {
+                tvScreenHint.setText(screenErrorHint);
+            } else if (!connected) {
                 tvScreenHint.setText("尚未连接主机\n请点右上角齿轮检查连接通道");
             } else if (!screenAllowed) {
                 tvScreenHint.setText("当前通道未开放屏幕推流");
@@ -2531,7 +2619,11 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
             }
         }
         if (tvScreenMeta != null) {
-            tvScreenMeta.setText(streamRequested ? "启动中" : "待机中");
+            if (screenErrorMeta != null && !screenErrorMeta.isEmpty()) {
+                tvScreenMeta.setText(screenErrorMeta);
+            } else {
+                tvScreenMeta.setText(streamRequested ? "启动中" : "待机中");
+            }
         }
     }
 
@@ -2558,6 +2650,9 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
         screenStage.setVisibility(View.VISIBLE);
 
         if (btnScreenFullscreen != null) btnScreenFullscreen.setText("退出全屏");
+        if (rootContainer != null) {
+            ViewCompat.requestApplyInsets(rootContainer);
+        }
         applyScreenAspect();
         screenStage.post(this::applyScreenAspect);
     }
@@ -2598,6 +2693,9 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
 
         if (btnScreenFullscreen != null) btnScreenFullscreen.setText("全屏");
         updateTouchpadScreenModeUi();
+        if (rootContainer != null) {
+            ViewCompat.requestApplyInsets(rootContainer);
+        }
         applyScreenAspect();
         screenStage.post(this::applyScreenAspect);
     }
@@ -2613,29 +2711,14 @@ public class MainActivity extends AppCompatActivity implements ConnectionManager
                 + "屏幕监视：" + (screenAllowed ? "可用" : "不可用"));
     }
 
-    private String normalizeEndpoint(String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return "";
-        }
-        String url = raw.trim();
-        if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
-            url = "ws://" + url;
-        }
-        String hostPart = url.substring(url.indexOf("://") + 3);
-        if (hostPart.isEmpty()) {
-            return "";
-        }
-        if (hostPart.indexOf(':') < 0) {
-            url = url + ":" + DEFAULT_PORT;
-        }
-        return url;
-    }
-
     private void sendMedia(String buttonId) {
         if (connection == null) {
             return;
         }
-        String mapped = MEDIA_BUTTON_ALIAS.getOrDefault(buttonId, buttonId);
+        String mapped = MEDIA_BUTTON_ALIAS.get(buttonId);
+        if (mapped == null) {
+            mapped = buttonId;
+        }
         connection.sendAction(DEFAULT_PAGE_ID, mapped, "click");
     }
 

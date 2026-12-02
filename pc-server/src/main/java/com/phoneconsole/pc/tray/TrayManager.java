@@ -1,5 +1,6 @@
 package com.phoneconsole.pc.tray;
 
+import com.phoneconsole.pc.runtime.LogBuffer;
 import com.phoneconsole.pc.runtime.ShortcutManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,10 +43,20 @@ public final class TrayManager {
             MenuItem open = new MenuItem("打开调试页面");
             open.addActionListener(e -> openBrowser(debugUrl));
 
+            final TrayIcon[] iconHolder = new TrayIcon[1];
             MenuItem restart = new MenuItem("重启服务");
             restart.addActionListener(e -> runAsync("tray-restart", () -> {
                 if (ShortcutManager.spawnSilentRestart()) {
                     System.exit(0);
+                } else {
+                    log.warn("托盘重启失败：未找到或无法拉起 launch-silent.vbs");
+                    LogBuffer.get().warn("CORE", "托盘重启失败：未找到或无法拉起 launch-silent.vbs");
+                    if (iconHolder[0] != null) {
+                        iconHolder[0].displayMessage(
+                                "手机控制台 PC 服务端",
+                                "无法启动后台重启脚本，请检查 launch-silent.vbs",
+                                TrayIcon.MessageType.ERROR);
+                    }
                 }
             }));
 
@@ -58,6 +69,7 @@ public final class TrayManager {
             menu.add(exit);
 
             TrayIcon icon = new TrayIcon(createIcon(), "手机控制台 PC 服务端", menu);
+            iconHolder[0] = icon;
             icon.setImageAutoSize(true);
             icon.addActionListener(e -> openBrowser(debugUrl));
             icon.setToolTip("手机控制台 PC 服务端\n" + debugUrl);

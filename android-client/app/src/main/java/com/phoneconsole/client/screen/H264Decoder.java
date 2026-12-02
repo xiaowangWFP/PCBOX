@@ -87,7 +87,7 @@ public final class H264Decoder {
         if (thread != null) {
             thread.interrupt();
             try {
-                thread.join(500);
+                thread.join(1500);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -212,14 +212,17 @@ public final class H264Decoder {
     }
 
     private static boolean containsIdr(byte[] data) {
-        for (int i = 0; i < data.length - 4; i++) {
+        if (data == null || data.length < 4) {
+            return false;
+        }
+        for (int i = 0; i <= data.length - 4; i++) {
             if (data[i] != 0 || data[i + 1] != 0) {
                 continue;
             }
             int header;
             if (data[i + 2] == 1) {
                 header = i + 3;
-            } else if (data[i + 2] == 0 && data[i + 3] == 1) {
+            } else if (i <= data.length - 5 && data[i + 2] == 0 && data[i + 3] == 1) {
                 header = i + 4;
             } else {
                 continue;

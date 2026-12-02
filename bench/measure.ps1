@@ -1,4 +1,4 @@
-# 基准测量：启动指定 jar，采样空闲态与推流态的 java / ffmpeg CPU、内存，
+﻿# 基准测量：启动指定 jar，采样空闲态与推流态的 java / ffmpeg CPU、内存，
 # 以及全系统 CPU、NVIDIA GPU 利用率 / 显存 / 功耗（nvidia-smi 可用时）。
 # 动效窗口两阶段都开着，保证桌面变化量一致，差值才纯粹是推流开销。
 # 用法示例：
@@ -7,8 +7,8 @@
 #   pwsh -File measure.ps1 -Label gpu -NoGpu
 param(
     [Parameter(Mandatory = $true)][string]$Label,
-    [string]$Jar = 'd:\手机连接电脑方案\pc-server\target\phone-console-pc.jar',
-    [string]$WorkDir = 'd:\手机连接电脑方案\pc-server',
+    [string]$Jar = '',
+    [string]$WorkDir = '',
     [string]$JvmArgs = '',
     [string]$ConfigPath = '',
     [int]$WsPort = 8500,
@@ -18,10 +18,14 @@ param(
     [int]$StreamSeconds = 30,
     [switch]$NoMotion,
     [switch]$NoGpu,
-    [string]$OutDir = 'd:\手机连接电脑方案\bench\raw'
+    [string]$OutDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not $Jar) { $Jar = Join-Path $repoRoot 'pc-server\target\phone-console-pc.jar' }
+if (-not $WorkDir) { $WorkDir = Join-Path $repoRoot 'pc-server' }
+if (-not $OutDir) { $OutDir = Join-Path $repoRoot 'bench\raw' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $cores = [int](Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
 $nvidiaSmi = $null
@@ -97,14 +101,39 @@ foreach ($port in $WsPort, $HttpPort) {
 $probePath = Join-Path $PSScriptRoot 'probe.mjs'
 $probeOut = Join-Path $OutDir "$Label-probe.json"
 foreach ($file in $probeOut, (Join-Path $OutDir "$Label-server.out"), (Join-Path $OutDir "$Label-server.err")) {
-    if (Test-Path $file) { Remove-Item $file -Force }
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
 }
 
 # javapath 下是 Oracle 启动器壳进程（会立刻退出并 spawn 真实 JVM），必须直连真实 java.exe
-$javaExe = 'D:\Java21\bin\java.exe'
-if (-not (Test-Path $javaExe)) {
-    $javaExe = (Get-Command java).Source
+function Resolve-RealJava21 {
+    $cands = New-Object System.Collections.Generic.List[string]
+    $local = Join-Path $repoRoot 'deps\jre\bin\java.exe'
+    if (Test-Path -LiteralPath $local) { $cands.Add($local) }
+    if ($env:JAVA_HOME) {
+        $jh = Join-Path $env:JAVA_HOME 'bin\java.exe'
+        if (Test-Path -LiteralPath $jh) { $cands.Add($jh) }
+    }
+    foreach ($cmd in @(Get-Command java -All -ErrorAction SilentlyContinue)) {
+        if ($cmd -and $cmd.Source) { $cands.Add($cmd.Source) }
+    }
+    foreach ($exe in ($cands | Select-Object -Unique)) {
+        if ($exe -like '*\javapath\*') { continue }
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out = & $exe -version 2>&1 | Out-String
+            if ($out -match 'version "(\d+)(?:\.(\d+))?') {
+                $maj = [int]$Matches[1]
+                if ($maj -eq 1 -and $Matches[2]) { $maj = [int]$Matches[2] }
+                if ($maj -ge 21) { return $exe }
+            }
+        } catch { } finally { $ErrorActionPreference = $prev }
+    }
+    $fallback = Get-Command java -ErrorAction SilentlyContinue
+    if ($fallback) { return $fallback.Source }
+    throw '未找到 Java 21+ 可执行文件'
 }
+
+$javaExe = Resolve-RealJava21
 
 $tag = "bench-$Label-" + (Get-Date -Format 'HHmmss')
 $argList = @("-Dbench.tag=$tag")
@@ -112,11 +141,12 @@ if ($JvmArgs.Trim().Length -gt 0) {
     $argList += $JvmArgs.Trim() -split '\s+'
 }
 if ($ConfigPath.Trim().Length -gt 0) {
-    $argList += "-Dconfig=$ConfigPath"
+    $argList += ('-Dconfig="' + $ConfigPath.Replace('"', '\"') + '"')
 }
-$argList += @('-jar', $Jar)
+$argList += @('-jar', ('"' + $Jar.Replace('"', '\"') + '"'))
 
 $startedAt = Get-Date
+$server = $null
 $server = Start-Process -FilePath $javaExe -ArgumentList $argList -WorkingDirectory $WorkDir -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $OutDir "$Label-server.out") `
     -RedirectStandardError (Join-Path $OutDir "$Label-server.err")
@@ -321,7 +351,14 @@ try {
 
     # 探针比采样多跑 20 秒，保证采样窗口内编码器不会被主动关闭
     $probeSeconds = $StreamSeconds + 20
-    $probe = Start-Process -FilePath 'node' -ArgumentList @($probePath, "ws://127.0.0.1:$WsPort", "$Monitor", "$probeSeconds", $probeOut) -PassThru -WindowStyle Hidden
+    $probeArgs = @(
+        ('"' + $probePath.Replace('"', '\"') + '"'),
+        "ws://127.0.0.1:$WsPort",
+        "$Monitor",
+        "$probeSeconds",
+        ('"' + $probeOut.Replace('"', '\"') + '"')
+    )
+    $probe = Start-Process -FilePath 'node' -ArgumentList $probeArgs -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 3
     # 采样刚开始时编码器一定还活着，先记下命令行
     try {
@@ -336,8 +373,8 @@ try {
 
     $jvmHeap = ''
     try {
-        $jcmdExe = 'D:\Java21\bin\jcmd.exe'
-        if (-not (Test-Path $jcmdExe)) { $jcmdExe = 'jcmd' }
+        $jcmdExe = Join-Path (Split-Path -Parent $javaExe) 'jcmd.exe'
+        if (-not (Test-Path -LiteralPath $jcmdExe)) { $jcmdExe = 'jcmd' }
         $jvmHeap = (& $jcmdExe $javaPid GC.heap_info 2>&1 | Out-String)
     } catch {
         $jvmHeap = "jcmd 不可用：$($_.Exception.Message)"
@@ -349,8 +386,8 @@ try {
     $streamSummary = Get-Summary -items @($rows | Where-Object { $_.phase -eq 'stream' -and $_.ffmpegCount -gt 0 }) -Skip 8
 
     $probeData = $null
-    if (Test-Path $probeOut) {
-        $probeData = Get-Content $probeOut -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (Test-Path -LiteralPath $probeOut) {
+        $probeData = Get-Content -LiteralPath $probeOut -Raw -Encoding UTF8 | ConvertFrom-Json
     }
 
     $gpuAdapterName = $null
@@ -389,5 +426,5 @@ finally {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
         }
     }
-    if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+    if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
 }

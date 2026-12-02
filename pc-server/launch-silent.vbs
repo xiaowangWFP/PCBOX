@@ -2,13 +2,16 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
 shell.CurrentDirectory = dir
+Function QuoteArg(s)
+    If s = "" Or InStr(s, " ") > 0 Or InStr(s, vbTab) > 0 Or InStr(s, """") > 0 Then
+        QuoteArg = """" & Replace(s, """", "\""") & """"
+    Else
+        QuoteArg = s
+    End If
+End Function
 extra = ""
 For i = 0 To WScript.Arguments.Count - 1
-    arg = WScript.Arguments(i)
-    If InStr(arg, " ") > 0 Then
-        extra = extra & " """ & arg & """"
-    Else
-        extra = extra & " " & arg
-    End If
+    extra = extra & " " & QuoteArg(WScript.Arguments(i))
 Next
-shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & dir & "\run-silent.ps1""" & extra, 0, False
+scriptQuoted = """" & Replace(dir & "\run-silent.ps1", """", "\""") & """"
+shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & scriptQuoted & extra, 0, False

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -58,6 +59,7 @@ public final class VoiceInputController {
     private SpeechRecognizer recognizer;
     private View rootView;
     private ViewTreeObserver.OnGlobalLayoutListener layoutListener;
+    private ThemeManager.AppTheme activeTheme = ThemeManager.AppTheme.OLED;
     private boolean recording;
     private boolean awaitingResult;
     private boolean cancelled;
@@ -107,6 +109,11 @@ public final class VoiceInputController {
         toast(granted ? R.string.touchpad_voice_permission_ok : R.string.touchpad_voice_permission);
     }
 
+    public void applyTheme(@NonNull ThemeManager.AppTheme theme) {
+        this.activeTheme = theme;
+        applyVoiceUiState();
+    }
+
     /** 释放全局布局监听、定时器与语音识别器，防止横竖屏重建时泄漏 */
     public void destroy() {
         handler.removeCallbacksAndMessages(null);
@@ -154,6 +161,7 @@ public final class VoiceInputController {
                             stopRecording();
                         }
                     }
+                    view.performClick();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     if (recording) {
@@ -191,14 +199,18 @@ public final class VoiceInputController {
     /** 键盘弹出时把结果条抬到键盘上方，避免编辑时被遮住 */
     private void setupKeyboardAvoidance(View root) {
         rootView = root.getRootView();
+        final int[] loc = new int[2];
         layoutListener = () -> {
             if (resultPanel == null || resultPanel.getVisibility() != View.VISIBLE || rootView == null) {
                 return;
             }
             Rect rect = new Rect();
             rootView.getWindowVisibleDisplayFrame(rect);
-            int hidden = rootView.getHeight() - rect.bottom;
-            float target = hidden > dp(120) ? -(hidden - dp(12)) : 0f;
+            float currentTrans = resultPanel.getTranslationY();
+            resultPanel.getLocationOnScreen(loc);
+            int baseBottom = Math.round(loc[1] - currentTrans + resultPanel.getHeight());
+            int overlap = baseBottom - (rect.bottom - dp(8));
+            float target = overlap > 0 ? -overlap : 0f;
             resultPanel.setTranslationY(target);
         };
         rootView.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
@@ -277,7 +289,9 @@ public final class VoiceInputController {
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         // 优先使用设备本地识别，避免没网时直接报网络错误
-        intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        }
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1000L);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 60000L);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 60000L);
@@ -291,11 +305,11 @@ public final class VoiceInputController {
 
         recording = true;
         awaitingResult = false;
-        button.setText(R.string.touchpad_voice_release);
-        button.setBackgroundResource(R.drawable.bg_voice_button_active);
-        hint.setText(baseHint());
-        hint.setTextColor(ContextCompat.getColor(context, R.color.text_secondary));
-        hint.setVisibility(View.VISIBLE);
+        applyVoiceUiState();
+        if (hint != null) {
+            hint.setText(baseHint());
+            hint.setVisibility(View.VISIBLE);
+        }
         if (resultPanel != null) {
             resultPanel.setVisibility(View.GONE);
         }
@@ -316,13 +330,17 @@ public final class VoiceInputController {
             return;
         }
         awaitingResult = true;
-        button.setText(R.string.touchpad_voice_recognizing);
-        button.setBackgroundResource(R.drawable.bg_voice_button);
-        hint.setText(R.string.touchpad_voice_recognizing);
-        hint.setTextColor(ContextCompat.getColor(context, R.color.text_secondary));
-        hint.setVisibility(View.VISIBLE);
+        applyVoiceUiState();
+        if (hint != null) {
+            hint.setText(R.string.touchpad_voice_recognizing);
+            hint.setVisibility(View.VISIBLE);
+        }
         if (recognizer != null) {
-            recognizer.stopListening();
+            try {
+                recognizer.stopListening();
+            } catch (Exception ignored) {
+                // 识别服务已断开时忽略
+            }
         }
         handler.removeCallbacks(timeout);
         handler.postDelayed(timeout, 8000);
@@ -437,15 +455,9 @@ public final class VoiceInputController {
             return;
         }
         cancelArmed = armed;
-        if (button != null) {
-            button.setBackgroundResource(armed
-                    ? R.drawable.bg_voice_button_cancel
-                    : R.drawable.bg_voice_button_active);
-        }
+        applyVoiceUiState();
         if (hint != null) {
             hint.setText(baseHint());
-            hint.setTextColor(ContextCompat.getColor(context,
-                    armed ? R.color.status_bad_text : R.color.text_secondary));
         }
     }
 
@@ -456,9 +468,30 @@ public final class VoiceInputController {
     }
 
     private void resetVoiceUi() {
+        applyVoiceUiState();
+    }
+
+    private void applyVoiceUiState() {
         if (button != null) {
-            button.setText(R.string.touchpad_voice_hold);
-            button.setBackgroundResource(R.drawable.bg_voice_button);
+            if (recording) {
+                if (cancelArmed) {
+                    ThemeManager.stylePillButton(button, activeTheme, false, true);
+                } else {
+                    ThemeManager.stylePillButton(button, activeTheme, true, false);
+                }
+                button.setText(R.string.touchpad_voice_release);
+            } else if (awaitingResult) {
+                ThemeManager.styleSoftAccentButton(button, activeTheme, true);
+                button.setText(R.string.touchpad_voice_recognizing);
+            } else {
+                ThemeManager.styleCard(button, activeTheme);
+                button.setTextColor(activeTheme.textPrimary);
+                button.setText(R.string.touchpad_voice_hold);
+            }
+        }
+        if (hint != null) {
+            ThemeManager.styleCard(hint, activeTheme);
+            hint.setTextColor(recording && cancelArmed ? activeTheme.danger : activeTheme.textSecondary);
         }
     }
 

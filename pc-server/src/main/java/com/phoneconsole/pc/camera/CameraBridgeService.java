@@ -2,6 +2,7 @@ package com.phoneconsole.pc.camera;
 
 import com.google.gson.JsonObject;
 import com.phoneconsole.pc.config.AppConfig;
+import com.phoneconsole.pc.runtime.AppPaths;
 import com.phoneconsole.pc.runtime.LogBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,8 +12,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -20,7 +19,6 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -48,7 +46,9 @@ public final class CameraBridgeService {
     private final Supplier<AppConfig> configSupplier;
     private final Sink sink;
     private final SoftcamBridge softcam = new SoftcamBridge();
+    private final boolean skipDriverProbe;
     private final Object stateLock = new Object();
+    private final Object receiverLock = new Object();
 
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "camera-watchdog");
@@ -101,8 +101,13 @@ public final class CameraBridgeService {
     private volatile String lastError = "";
 
     public CameraBridgeService(Supplier<AppConfig> configSupplier, Sink sink) {
+        this(configSupplier, sink, false);
+    }
+
+    CameraBridgeService(Supplier<AppConfig> configSupplier, Sink sink, boolean skipDriverProbe) {
         this.configSupplier = configSupplier;
         this.sink = sink;
+        this.skipDriverProbe = skipDriverProbe;
         syncPrefsFromConfig(cameraConfig());
     }
 
@@ -124,17 +129,21 @@ public final class CameraBridgeService {
         synchronized (stateLock) {
             syncPrefsFromConfig(cam);
         }
-        refreshSoftcamHandle();
+        // 必须先停止推流接收器（含原生 pipe_feeder），再刷新/重建 Softcam 句柄，避免原生 UAF 崩溃
         if (!cam.enabled) {
             manualActive = false;
             stopReceiverAndSendBlank();
+            refreshSoftcamHandle();
             sendControl("stop", false);
-        } else if (commandedActive || phoneStreaming) {
-            // 配置热改了分辨率/帧率/码率/角度时同步给手机并重启拉流适应新尺寸
-            sendControl("start", manualActive);
-            stopReceiver();
         } else {
-            sendControl("sync", false);
+            stopReceiver();
+            refreshSoftcamHandle();
+            if (commandedActive || phoneStreaming) {
+                // 配置热改了分辨率/帧率/码率/角度时同步给手机并重启拉流适应新尺寸
+                sendControl("start", manualActive);
+            } else {
+                sendControl("sync", false);
+            }
         }
         notifyStatus();
     }
@@ -235,7 +244,7 @@ public final class CameraBridgeService {
                     lastError = "";
                 }
                 case "auto_demand" -> {
-                    if (params != null && params.has("enabled")) {
+                    if (hasValue(params, "enabled")) {
                         autoDemand = params.get("enabled").getAsBoolean();
                     } else {
                         autoDemand = !autoDemand;
@@ -248,36 +257,38 @@ public final class CameraBridgeService {
                 }
                 case "switch_camera" -> facing = "front".equals(facing) ? "back" : "front";
                 case "rotate" -> {
-                    int step = params != null && params.has("delta") ? params.get("delta").getAsInt() : 90;
+                    int step = hasValue(params, "delta") ? params.get("delta").getAsInt() : 90;
                     rotation = normalizeRotation(rotation + step);
                 }
                 case "mirror_h", "flip_h" -> mirrorHorizontal = !mirrorHorizontal;
                 case "mirror_v", "flip_v" -> mirrorVertical = !mirrorVertical;
-                case "flash" -> flash = params != null && params.has("enabled")
+                case "flash" -> flash = hasValue(params, "enabled")
                         ? params.get("enabled").getAsBoolean()
                         : !flash;
                 case "configure", "sync" -> {
                     if (params != null) {
-                        if (params.has("width") && params.has("height")) {
-                            cfg.width = Math.max(320, params.get("width").getAsInt() & ~3);
-                            cfg.height = Math.max(240, params.get("height").getAsInt() & ~3);
+                        if (hasValue(params, "width") && hasValue(params, "height")) {
+                            int clampedW = Math.max(320, Math.min(3840, params.get("width").getAsInt()));
+                            int clampedH = Math.max(240, Math.min(2160, params.get("height").getAsInt()));
+                            cfg.width = Math.max(320, clampedW & ~3);
+                            cfg.height = Math.max(240, clampedH & ~3);
                         }
-                        if (params.has("fps")) {
+                        if (hasValue(params, "fps")) {
                             cfg.fps = Math.max(5, Math.min(60, params.get("fps").getAsInt()));
                         }
-                        if (params.has("facing")) {
+                        if (hasValue(params, "facing")) {
                             facing = "back".equalsIgnoreCase(params.get("facing").getAsString()) ? "back" : "front";
                         }
-                        if (params.has("rotation")) {
+                        if (hasValue(params, "rotation")) {
                             rotation = normalizeRotation(params.get("rotation").getAsInt());
                         }
-                        if (params.has("mirrorHorizontal")) {
+                        if (hasValue(params, "mirrorHorizontal")) {
                             mirrorHorizontal = params.get("mirrorHorizontal").getAsBoolean();
                         }
-                        if (params.has("mirrorVertical")) {
+                        if (hasValue(params, "mirrorVertical")) {
                             mirrorVertical = params.get("mirrorVertical").getAsBoolean();
                         }
-                        if (params.has("flash")) {
+                        if (hasValue(params, "flash")) {
                             flash = params.get("flash").getAsBoolean();
                         }
                     }
@@ -288,11 +299,10 @@ public final class CameraBridgeService {
             }
         }
 
-        boolean fromPhone = params != null && params.has("fromPhone")
-                && !params.get("fromPhone").isJsonNull() && params.get("fromPhone").getAsBoolean();
+        boolean fromPhone = hasValue(params, "fromPhone") && params.get("fromPhone").getAsBoolean();
         if ("configure".equals(act)) {
-            refreshSoftcamHandle();
             stopReceiver();
+            refreshSoftcamHandle();
         }
         if ("stop".equals(act)) {
             stopReceiverAndSendBlank();
@@ -402,36 +412,42 @@ public final class CameraBridgeService {
                 notifyStatus();
             }
 
-            if (receiverRunning && ffmpegProcess == null) {
-                // 同步原生 8MB pipe_feeder 的实时帧数与帧率
-                if (pipeFeeder.isRunning()) {
-                    long delta = pipeFeeder.pollNewFrames();
-                    if (delta > 0) {
-                        framesSent += delta;
-                    }
-                    double f = pipeFeeder.fps();
-                    if (f > 0) {
-                        actualFps = f;
-                        if (!lastError.isBlank()) {
-                            lastError = "";
+            boolean pipeStatusChanged = false;
+            synchronized (receiverLock) {
+                if (receiverRunning && ffmpegProcess == null) {
+                    // 同步原生 8MB pipe_feeder 的实时帧数与帧率
+                    if (pipeFeeder.isRunning()) {
+                        long delta = pipeFeeder.pollNewFrames();
+                        if (delta > 0) {
+                            framesSent += delta;
                         }
+                        double f = pipeFeeder.fps();
+                        if (f > 0) {
+                            actualFps = f;
+                            if (!lastError.isBlank()) {
+                                lastError = "";
+                            }
+                        } else {
+                            String err = pipeFeeder.lastError();
+                            if (!err.isBlank()) {
+                                lastError = err;
+                            }
+                        }
+                        pipeStatusChanged = true;
                     } else {
                         String err = pipeFeeder.lastError();
                         if (!err.isBlank()) {
                             lastError = err;
                         }
+                        pipeFeeder.stop();
+                        receiverRunning = false;
+                        actualFps = 0;
+                        pipeStatusChanged = true;
                     }
-                    notifyStatus();
-                } else {
-                    String err = pipeFeeder.lastError();
-                    if (!err.isBlank()) {
-                        lastError = err;
-                    }
-                    pipeFeeder.stop();
-                    receiverRunning = false;
-                    actualFps = 0;
-                    notifyStatus();
                 }
+            }
+            if (pipeStatusChanged) {
+                notifyStatus();
             }
 
             boolean desired = computeDesiredActive();
@@ -484,6 +500,9 @@ public final class CameraBridgeService {
     }
 
     private void refreshSoftcamHandle() {
+        if (skipDriverProbe) {
+            return;
+        }
         softcamRegistered = SoftcamBridge.isFilterRegistered();
         AppConfig.Camera cfg = cameraConfig();
         if (!cfg.enabled) {
@@ -505,83 +524,93 @@ public final class CameraBridgeService {
     }
 
     private void startReceiver(AppConfig.Camera cfg) {
-        if (receiverRunning || stopped) {
-            return;
+        boolean startedNow = false;
+        synchronized (receiverLock) {
+            if (receiverRunning || stopped) {
+                return;
+            }
+            lastFfmpegAttemptAt = System.currentTimeMillis();
+            String ffmpeg = resolveFfmpegExecutable();
+            if (ffmpeg == null) {
+                lastError = "未找到 ffmpeg 可执行文件";
+                return;
+            }
+            refreshSoftcamHandle();
+            if (!softcam.isOpen()) {
+                return;
+            }
+
+            int targetW = softcam.width();
+            int targetH = softcam.height();
+            int port = phoneRtspPort > 0 ? phoneRtspPort : cfg.rtspPort;
+            String host = (phoneHost == null || phoneHost.isBlank()) ? "127.0.0.1" : phoneHost;
+            String rtspUrl = "rtsp://" + host + ":" + port + "/live";
+
+            String scalePad = String.format(Locale.ROOT,
+                    "scale=w=%d:h=%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black",
+                    targetW, targetH, targetW, targetH);
+
+            // rtsp_transport=tcp 走 ADB 转发；allowed_media_types=video 跳过空音频轨探测；
+            // probesize 设为 256KB 避免 1080p 关键帧超出 32KB 探测限制；
+            // fps_mode=passthrough 禁止 rawvideo 默认按流时基(90k tbr)倍增复制首帧导致画面卡死
+            List<String> cmd = List.of(
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-rtsp_transport", "tcp",
+                    "-allowed_media_types", "video",
+                    "-fflags", "nobuffer",
+                    "-flags", "low_delay",
+                    "-probesize", "262144",
+                    "-analyzeduration", "800000",
+                    "-i", rtspUrl,
+                    "-an",
+                    "-vf", scalePad,
+                    "-fps_mode", "passthrough",
+                    "-pix_fmt", "bgr24",
+                    "-f", "rawvideo",
+                    "pipe:1");
+
+            long peer = softcam.cameraHandlePeer();
+            if (peer != 0 && PipeFeeder.isAvailable()
+                    && pipeFeeder.start(cmd, targetW, targetH, peer, softcam.loadedDllPath())) {
+                receiverRunning = true;
+                lastError = "";
+                log.info("启动摄像头原生 8MB 管道拉流：{} -> {}x{}", rtspUrl, targetW, targetH);
+                LogBuffer.get().info("CAMERA", "开始拉取手机摄像头流：" + rtspUrl + " -> " + targetW + "x" + targetH);
+                startedNow = true;
+            } else {
+                try {
+                    Process proc = new ProcessBuilder(cmd).start();
+                    try {
+                        proc.getOutputStream().close();
+                    } catch (IOException ignored) {
+                        // ignore
+                    }
+                    ffmpegProcess = proc;
+                    receiverRunning = true;
+                    lastError = "";
+                    log.info("启动摄像头解码拉流：{} -> {}x{}", rtspUrl, targetW, targetH);
+                    LogBuffer.get().info("CAMERA", "开始拉取手机摄像头流：" + rtspUrl + " -> " + targetW + "x" + targetH);
+
+                    Thread errThread = new Thread(() -> drainStderr(proc.getErrorStream()), "camera-ffmpeg-err");
+                    errThread.setDaemon(true);
+                    errThread.start();
+
+                    Thread reader = new Thread(() -> readFramesLoop(proc, targetW, targetH), "camera-ffmpeg-read");
+                    reader.setDaemon(true);
+                    ffmpegReaderThread = reader;
+                    reader.start();
+                    startedNow = true;
+                } catch (IOException e) {
+                    receiverRunning = false;
+                    lastError = "启动 ffmpeg 失败：" + e.getMessage();
+                    log.warn(lastError);
+                }
+            }
         }
-        lastFfmpegAttemptAt = System.currentTimeMillis();
-        String ffmpeg = resolveFfmpegExecutable();
-        if (ffmpeg == null) {
-            lastError = "未找到 ffmpeg 可执行文件";
-            return;
-        }
-        refreshSoftcamHandle();
-        if (!softcam.isOpen()) {
-            return;
-        }
-
-        int targetW = softcam.width();
-        int targetH = softcam.height();
-        int port = phoneRtspPort > 0 ? phoneRtspPort : cfg.rtspPort;
-        String host = (phoneHost == null || phoneHost.isBlank()) ? "127.0.0.1" : phoneHost;
-        String rtspUrl = "rtsp://" + host + ":" + port + "/live";
-
-        String scalePad = String.format(Locale.ROOT,
-                "scale=w=%d:h=%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black",
-                targetW, targetH, targetW, targetH);
-
-        // rtsp_transport=tcp 走 ADB 转发；allowed_media_types=video 跳过空音频轨探测；
-        // probesize 设为 256KB 避免 1080p 关键帧超出 32KB 探测限制；
-        // fps_mode=passthrough 禁止 rawvideo 默认按流时基(90k tbr)倍增复制首帧导致画面卡死
-        List<String> cmd = List.of(
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel", "error",
-                "-rtsp_transport", "tcp",
-                "-allowed_media_types", "video",
-                "-fflags", "nobuffer",
-                "-flags", "low_delay",
-                "-probesize", "262144",
-                "-analyzeduration", "800000",
-                "-i", rtspUrl,
-                "-an",
-                "-vf", scalePad,
-                "-fps_mode", "passthrough",
-                "-pix_fmt", "bgr24",
-                "-f", "rawvideo",
-                "pipe:1");
-
-        long peer = softcam.cameraHandlePeer();
-        if (peer != 0 && PipeFeeder.isAvailable()
-                && pipeFeeder.start(cmd, targetW, targetH, peer, softcam.loadedDllPath())) {
-            receiverRunning = true;
-            lastError = "";
-            log.info("启动摄像头原生 8MB 管道拉流：{} -> {}x{}", rtspUrl, targetW, targetH);
-            LogBuffer.get().info("CAMERA", "开始拉取手机摄像头流：" + rtspUrl + " -> " + targetW + "x" + targetH);
+        if (startedNow) {
             notifyStatus();
-            return;
-        }
-
-        try {
-            Process proc = new ProcessBuilder(cmd).start();
-            ffmpegProcess = proc;
-            receiverRunning = true;
-            lastError = "";
-            log.info("启动摄像头解码拉流：{} -> {}x{}", rtspUrl, targetW, targetH);
-            LogBuffer.get().info("CAMERA", "开始拉取手机摄像头流：" + rtspUrl + " -> " + targetW + "x" + targetH);
-
-            Thread errThread = new Thread(() -> drainStderr(proc.getErrorStream()), "camera-ffmpeg-err");
-            errThread.setDaemon(true);
-            errThread.start();
-
-            Thread reader = new Thread(() -> readFramesLoop(proc, targetW, targetH), "camera-ffmpeg-read");
-            reader.setDaemon(true);
-            ffmpegReaderThread = reader;
-            reader.start();
-            notifyStatus();
-        } catch (IOException e) {
-            receiverRunning = false;
-            lastError = "启动 ffmpeg 失败：" + e.getMessage();
-            log.warn(lastError);
         }
     }
 
@@ -653,33 +682,37 @@ public final class CameraBridgeService {
     }
 
     private void stopReceiver() {
-        pipeFeeder.stop();
-        Process proc = ffmpegProcess;
-        ffmpegProcess = null;
-        receiverRunning = false;
-        actualFps = 0;
-        if (proc != null) {
-            proc.destroyForcibly();
-        }
-        Thread reader = ffmpegReaderThread;
-        ffmpegReaderThread = null;
-        if (reader != null && reader != Thread.currentThread()) {
-            try {
-                reader.join(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        synchronized (receiverLock) {
+            pipeFeeder.stop();
+            Process proc = ffmpegProcess;
+            ffmpegProcess = null;
+            receiverRunning = false;
+            actualFps = 0;
+            if (proc != null) {
+                proc.destroyForcibly();
+            }
+            Thread reader = ffmpegReaderThread;
+            ffmpegReaderThread = null;
+            if (reader != null && reader != Thread.currentThread()) {
+                try {
+                    reader.join(300);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
     }
 
     /** 停止推流后发送一帧纯黑画面，避免微信/会议界面定格在挂断前最后一帧 */
     private void stopReceiverAndSendBlank() {
-        stopReceiver();
-        if (softcam.isOpen()) {
-            int w = softcam.width();
-            int h = softcam.height();
-            if (w > 0 && h > 0) {
-                softcam.sendFrame(new byte[w * h * 3]);
+        synchronized (receiverLock) {
+            stopReceiver();
+            if (softcam.isOpen()) {
+                int w = softcam.width();
+                int h = softcam.height();
+                if (w > 0 && h > 0 && w <= 3840 && h <= 2160) {
+                    softcam.sendFrame(new byte[w * h * 3]);
+                }
             }
         }
     }
@@ -729,17 +762,10 @@ public final class CameraBridgeService {
 
     private String resolveFfmpegExecutable() {
         AppConfig app = configSupplier.get();
-        String configured = app != null && app.screen != null ? app.screen.ffmpegExecutable : null;
-        if (configured != null && !configured.isBlank() && !"ffmpeg".equalsIgnoreCase(configured.trim())) {
-            return configured.trim();
-        }
-        for (Path p : List.of(
-                Path.of("deps\\ffmpeg\\bin\\ffmpeg.exe"),
-                Path.of("..\\deps\\ffmpeg\\bin\\ffmpeg.exe"))) {
-            if (Files.isRegularFile(p)) {
-                return p.toAbsolutePath().normalize().toString();
-            }
-        }
-        return "ffmpeg";
+        return AppPaths.resolveFfmpegExecutable(app != null ? app.screen : null);
+    }
+
+    private static boolean hasValue(JsonObject obj, String key) {
+        return obj != null && obj.has(key) && !obj.get(key).isJsonNull();
     }
 }

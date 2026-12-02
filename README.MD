@@ -11,7 +11,7 @@
 <a href="https://github.com/xiaowangWFP/phone-connect-pc/commits"><img src="https://img.shields.io/github/last-commit/xiaowangWFP/phone-connect-pc?style=flat-square&color=0EA5E9" alt="Last Commit" /></a>
 <img src="https://img.shields.io/badge/Windows-PC%20Server-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
 <img src="https://img.shields.io/badge/Android-5.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 5.0+" />
-<img src="https://img.shields.io/badge/Java-17%2B-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java 17+" />
+<img src="https://img.shields.io/badge/Java-21%2B-ED8B00?style=flat-square&logo=openjdk&logoColor=white" alt="Java 21+" />
 <img src="https://img.shields.io/badge/version-0.2.0-6366F1?style=flat-square" alt="Version 0.2.0" />
 </p>
 
@@ -22,7 +22,7 @@
 插上一根 USB 数据线，或扫一下局域网二维码 —— 闲置安卓手机立刻成为你电脑旁的桌面效率终端，无需购买昂贵的硬件扩展坞、副屏或外接摄像头。同局域网下的平板、iOS 或电脑浏览器也可直接打开网页控制端使用。
 
 > [!TIP]
-> **零环境折腾**：PC 端内置依赖自检脚本，首次启动时自动检测 Java 17+、ffmpeg 与 adb，缺失项可一键下载到项目本地 `deps/` 目录。删除目录即可还原，不污染系统环境变量。
+> **零环境折腾**：PC 端内置依赖自检脚本，首次启动时自动检测 Java 21+、ffmpeg 与 adb，缺失项可一键下载到项目本地 `deps/` 目录。删除目录即可还原，不污染系统环境变量。
 
 ## 为什么用 Phone Console
 
@@ -89,7 +89,7 @@ cd phone-connect-pc
 工具箱.cmd
 ```
 
-在工具箱菜单中选择 `[9] 启动服务`，启动完成后会自动打开本机管理后台：<http://127.0.0.1:8501/>。
+在工具箱菜单中选择 `[9] 启动服务`，启动完成后会自动打开本机管理后台：<http://127.0.0.1:8501/>。日常也可使用 `[14] 静默后台启动`（最小化到系统托盘）或 `[15] 绑定全局启动快捷键` 一键拉起。
 
 ### 2. 安装手机客户端
 
@@ -104,9 +104,9 @@ cd phone-connect-pc
 
 | 连接方式 | 操作步骤 | 适用场景 |
 | :--- | :--- | :--- |
-| **USB 有线**（推荐） | 保持数据线连接，服务端每 10 秒自动建立 `adb reverse` 转发，打开 App 直接连接 | 桌面固定摆放、低延迟副屏（默认 30 fps） |
-| **局域网 Wi-Fi** | 手机与 PC 处于同一 Wi-Fi，用 App 扫描 PC 管理后台的二维码配对 | 无线远程遥控、躺床当触控板（默认 24 fps） |
-| **网页控制端** | 任意同局域网设备浏览器访问 `http://<PC局域网IP>:8501/` | iOS / 平板 / 免安装临时使用 |
+| **USB 有线**（推荐） | 保持数据线连接，服务端自动建立 `adb reverse` 转发（可配置自动亮屏解锁并打开 App），打开 App 直接连接 | 桌面固定摆放、低延迟副屏（默认 30 fps） |
+| **无线调试 / 局域网 Wi-Fi** | 手机与 PC 处于同一 Wi-Fi，用 App 扫描 PC 管理后台的二维码配对，或在后台开启「无线调试（ADB over Wi-Fi）」自动连接 | 无线远程遥控、躺床当触控板（默认 24 fps） |
+| **网页控制端** | 任意同局域网设备浏览器访问 `http://<PC局域网IP>:8501/` | iOS / 平板 / 免安装临时使用（注：局域网明文 HTTP 下支持控制甲板与硬件监视；网页端 H.264 屏幕监视依赖浏览器 WebCodecs，需通过 `127.0.0.1` 或 HTTPS 访问，移动端副屏推荐使用 Android App） |
 
 > [!NOTE]
 > **可选驱动（需管理员权限）**：如需使用「独立虚拟副屏」或「手机虚拟摄像头」，在 `工具箱.cmd` 中一键安装即可。
@@ -234,7 +234,7 @@ phone-connect-pc/
 <details>
 <summary>提示 8500 / 8501 端口被占用？</summary>
 
-`run.cmd` 会自动结束旧的 Java 进程；若仍冲突，可在配置中修改 `network.wsPort` 与 `network.httpPort`。
+`run.cmd` 会读取 `config.json` 中的 `network.wsPort` / `network.httpPort` 并自动结束旧的 Java 进程；若默认端口与其他程序冲突，可在 `pc-server/config.json` 或管理后台中修改端口后重新运行 `run.cmd`。
 
 </details>
 

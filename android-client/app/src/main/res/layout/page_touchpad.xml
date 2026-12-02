@@ -182,7 +182,10 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
                 android:layout_margin="8dp"
+                android:ellipsize="end"
                 android:fontFamily="monospace"
+                android:maxLines="1"
+                android:maxWidth="220dp"
                 android:paddingStart="8dp"
                 android:paddingTop="3dp"
                 android:paddingEnd="8dp"
@@ -228,7 +231,7 @@
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/tpSettingsPanel"
                 android:layout_width="300dp"
-                android:layout_height="340dp"
+                android:layout_height="wrap_content"
                 android:layout_gravity="top|end"
                 android:layout_marginTop="6dp"
                 android:layout_marginEnd="2dp"
@@ -367,6 +370,7 @@
                     </LinearLayout>
 
                     <View
+                        android:id="@+id/tpSettingsDivider"
                         android:layout_width="match_parent"
                         android:layout_height="1dp"
                         android:layout_marginTop="12dp"

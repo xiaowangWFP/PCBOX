@@ -3,8 +3,8 @@
     启动前环境检测：缺什么就提示什么，确认后从上游下载并解压到项目内的 deps\ 目录。
 
 .DESCRIPTION
-    检测三项：Java 运行时（17+）、ffmpeg、adb。
-    已存在（系统 PATH 或 deps\ 内）则跳过；缺失时列出下载清单并询问 Y/N。
+    检测三项：Java 运行时（21+）、ffmpeg、adb。
+    已存在（系统 PATH、JAVA_HOME 或 deps\ 内）则跳过；缺失时列出下载清单并询问 Y/N。
 
     所有依赖统一放在项目根目录的 deps\ 下，结构固定：
         deps\jre\bin\java.exe
@@ -30,6 +30,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch { }
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $root = Split-Path -Parent $here
@@ -77,7 +81,7 @@ function Test-JavaVersion {
         if ($out -match 'version "(\d+)(?:\.(\d+))?') {
             $major = [int]$Matches[1]
             if ($major -eq 1 -and $Matches[2]) { $major = [int]$Matches[2] }
-            return $major -ge 17
+            return $major -ge 21
         }
     } catch {
         # 视为不可用
@@ -89,7 +93,11 @@ function Test-JavaVersion {
 
 function Resolve-Java {
     $local = Join-Path $deps "jre\bin\java.exe"
-    if (Test-Path $local) { return $local }
+    if ((Test-Path -LiteralPath $local) -and (Test-JavaVersion $local)) { return $local }
+    if ($env:JAVA_HOME) {
+        $homeJava = Join-Path $env:JAVA_HOME "bin\java.exe"
+        if ((Test-Path -LiteralPath $homeJava) -and (Test-JavaVersion $homeJava)) { return $homeJava }
+    }
     $cmd = Get-Command java -ErrorAction SilentlyContinue
     if ($cmd -and (Test-JavaVersion $cmd.Source)) { return $cmd.Source }
     return $null
@@ -97,7 +105,7 @@ function Resolve-Java {
 
 function Resolve-Ffmpeg {
     $local = Join-Path $deps "ffmpeg\bin\ffmpeg.exe"
-    if (Test-Path $local) { return $local }
+    if (Test-Path -LiteralPath $local) { return $local }
     $cmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
@@ -105,23 +113,41 @@ function Resolve-Ffmpeg {
 
 function Resolve-Adb {
     $local = Join-Path $deps "platform-tools\adb.exe"
-    if (Test-Path $local) { return $local }
+    if (Test-Path -LiteralPath $local) { return $local }
     $bundled = Join-Path $root "platform-tools\adb.exe"
-    if (Test-Path $bundled) { return $bundled }
+    if (Test-Path -LiteralPath $bundled) { return $bundled }
     $cmd = Get-Command adb -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     return $null
 }
 
+function Test-ZipSignature {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $item -or $item.Length -lt 22) { return $false }
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $b0 = $fs.ReadByte()
+        $b1 = $fs.ReadByte()
+        return ($b0 -eq 0x50 -and $b1 -eq 0x4B)
+    } finally {
+        $fs.Dispose()
+    }
+}
+
 function Unpack {
     param([string]$Zip, [string]$Dest, [string]$Marker, [string]$Stage)
 
-    if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+    if (-not (Test-ZipSignature $Zip)) {
+        throw "下载文件不是有效的 ZIP 压缩包（可能被网络代理或镜像拦截）"
+    }
+    if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Expand-Archive -LiteralPath $Zip -DestinationPath $Stage -Force
 
     $leaf = Split-Path -Leaf $Marker
-    $hit = Get-ChildItem $Stage -Recurse -Filter $leaf -ErrorAction SilentlyContinue |
+    $hit = Get-ChildItem -LiteralPath $Stage -Recurse -Filter $leaf -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName.Replace($Stage, "").TrimStart("\") -match ("(^|\\)" + [regex]::Escape($Marker) + "$") } |
         Select-Object -First 1
     if (-not $hit) {
@@ -132,8 +158,8 @@ function Unpack {
     $segments = $Marker.Split("\")
     for ($i = 0; $i -lt $segments.Count; $i++) { $sourceDir = Split-Path -Parent $sourceDir }
 
-    if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
-    Move-Item $sourceDir $Dest
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+    Move-Item -LiteralPath $sourceDir -Destination $Dest
 }
 
 function Download {
@@ -147,7 +173,10 @@ function Download {
     } finally {
         $ProgressPreference = $prev
     }
-    $mb = [math]::Round((Get-Item $OutFile).Length / 1MB, 1)
+    if (-not (Test-ZipSignature $OutFile)) {
+        throw "下载内容校验失败：非有效 ZIP 文件"
+    }
+    $mb = [math]::Round((Get-Item -LiteralPath $OutFile).Length / 1MB, 1)
     Write-Host ("  下载完成：{0} MB" -f $mb) -ForegroundColor Green
 }
 
@@ -195,16 +224,16 @@ if (-not $adb) { $missing += $targets[2] }
 
 $present = @()
 foreach ($item in $targets) {
-    if (Test-Path (Join-Path $item.Dir $item.Marker)) { $present += $item }
+    if (Test-Path -LiteralPath (Join-Path $item.Dir $item.Marker)) { $present += $item }
 }
 
 if ($missing.Count -eq 0) {
-    if ($present.Count -gt 0 -and (Test-Path $deps)) {
+    if ($present.Count -gt 0 -and (Test-Path -LiteralPath $deps)) {
         Write-Manifest -Items $present
     }
     Write-Host ""
     Write-Host "环境已就绪，无需下载。" -ForegroundColor Green
-    if (Test-Path $deps) {
+    if (Test-Path -LiteralPath $deps) {
         Write-Host ("本地依赖目录：{0}" -f $deps) -ForegroundColor DarkGray
     }
     exit 0
@@ -250,7 +279,7 @@ foreach ($item in $missing) {
         Unpack -Zip $zip -Dest $item.Dir -Marker $item.Marker -Stage $stage
         Write-Host ("  [完成] " + $item.Name) -ForegroundColor Green
         $installed += $item
-        Remove-Item $zip, $stage -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $zip, $stage -Recurse -Force -ErrorAction SilentlyContinue
     } catch {
         Write-Host ("  [失败] " + $item.Name + "：" + $_.Exception.Message) -ForegroundColor Red
         $failed += $item.Name
@@ -258,15 +287,15 @@ foreach ($item in $missing) {
     Write-Host ""
 }
 
-if (Test-Path $cache) {
-    Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $cache) {
+    Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $allPresent = @()
 foreach ($item in $targets) {
-    if (Test-Path (Join-Path $item.Dir $item.Marker)) { $allPresent += $item }
+    if (Test-Path -LiteralPath (Join-Path $item.Dir $item.Marker)) { $allPresent += $item }
 }
-if ($allPresent.Count -gt 0 -and (Test-Path $deps)) {
+if ($allPresent.Count -gt 0 -and (Test-Path -LiteralPath $deps)) {
     Write-Manifest -Items $allPresent
 }
 

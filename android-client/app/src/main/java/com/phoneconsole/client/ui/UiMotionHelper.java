@@ -141,7 +141,7 @@ public final class UiMotionHelper {
                 indicator.setLayoutParams(lp);
             }
 
-            // 计算 targetItem 相对 indicator 父容器的纵向偏移
+            // 计算 targetItem 相对 indicatorParent 的纵向偏移，并扣除 indicator 自身布局顶边距
             float targetY = targetItem.getTop();
             View parent = (View) targetItem.getParent();
             View indicatorParent = (View) indicator.getParent();
@@ -150,6 +150,7 @@ public final class UiMotionHelper {
                 if (!(parent.getParent() instanceof View)) break;
                 parent = (View) parent.getParent();
             }
+            targetY -= indicator.getTop();
 
             if (!animate || isReducedMotion(indicator.getContext())) {
                 indicator.animate().cancel();

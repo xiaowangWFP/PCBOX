@@ -5,6 +5,7 @@
     [switch]$Desktop,
     [switch]$RemoveDesktop,
     [switch]$AutoStart,
+    [ValidateSet("keep", "enable", "disable")]
     [string]$AutoStartMode = "keep"
 )
 
@@ -65,6 +66,9 @@ function Find-IconLocation {
 }
 
 function Write-Lnk([string]$path, [string]$hotkeyValue) {
+    if (-not (Test-Path -LiteralPath $vbsPath)) {
+        throw "未找到静默启动脚本：$vbsPath"
+    }
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -72,7 +76,7 @@ function Write-Lnk([string]$path, [string]$hotkeyValue) {
     $ws = New-Object -ComObject WScript.Shell
     $sc = $ws.CreateShortcut($path)
     $sc.TargetPath = $wscriptPath
-    $sc.Arguments = '"' + $vbsPath + '"'
+    $sc.Arguments = '"' + $vbsPath.Replace('"', '\"') + '"'
     $sc.WorkingDirectory = $srvDir
     $sc.WindowStyle = 7
     $sc.Description = "手机控制台 PC 服务端（静默启动）"
@@ -85,58 +89,66 @@ function Write-Lnk([string]$path, [string]$hotkeyValue) {
     $sc.Save()
 }
 
-if ($Action -eq "bind") {
-    $norm = Normalize-Hotkey $Hotkey
-    if (-not (Is-ValidHotkey $norm)) {
-        [PSCustomObject]@{
-            ok = $false
-            error = "无效快捷键，请使用如 Ctrl+Alt+P、Ctrl+Shift+K 或 F9~F12（需包含两个修饰键或功能键）"
-        } | ConvertTo-Json -Compress
-        exit 0
+try {
+    if ($Action -eq "bind") {
+        $norm = Normalize-Hotkey $Hotkey
+        if (-not (Is-ValidHotkey $norm)) {
+            [PSCustomObject]@{
+                ok = $false
+                error = "无效快捷键，请使用如 Ctrl+Alt+P、Ctrl+Shift+K 或 F9~F12（需包含两个修饰键或功能键）"
+            } | ConvertTo-Json -Compress
+            exit 0
+        }
+        Write-Lnk $startMenuLnk $norm
+        if ($Desktop) {
+            # 桌面快捷方式不重复注册 Hotkey，避免与开始菜单捷径触发冲突
+            Write-Lnk $desktopLnk ""
+        } elseif ($RemoveDesktop -and (Test-Path -LiteralPath $desktopLnk)) {
+            Remove-Item -LiteralPath $desktopLnk -Force -ErrorAction Stop
+        }
+        if ($AutoStartMode -eq "enable" -or $AutoStart) {
+            Write-Lnk $startupLnk ""
+        } elseif ($AutoStartMode -eq "disable" -and (Test-Path -LiteralPath $startupLnk)) {
+            Remove-Item -LiteralPath $startupLnk -Force -ErrorAction Stop
+        }
+    } elseif ($Action -eq "unbind") {
+        if (Test-Path -LiteralPath $startMenuLnk) {
+            Remove-Item -LiteralPath $startMenuLnk -Force -ErrorAction Stop
+        }
+        if ($RemoveDesktop -and (Test-Path -LiteralPath $desktopLnk)) {
+            Remove-Item -LiteralPath $desktopLnk -Force -ErrorAction Stop
+        }
+        if ($AutoStartMode -eq "disable" -and (Test-Path -LiteralPath $startupLnk)) {
+            Remove-Item -LiteralPath $startupLnk -Force -ErrorAction Stop
+        }
     }
-    Write-Lnk $startMenuLnk $norm
-    if ($Desktop) {
-        # 桌面快捷方式不重复注册 Hotkey，避免与开始菜单捷径触发冲突
-        Write-Lnk $desktopLnk ""
-    } elseif ($RemoveDesktop -and (Test-Path -LiteralPath $desktopLnk)) {
-        Remove-Item -LiteralPath $desktopLnk -Force -ErrorAction SilentlyContinue
-    }
-    if ($AutoStartMode -eq "enable" -or $AutoStart) {
-        Write-Lnk $startupLnk ""
-    } elseif ($AutoStartMode -eq "disable" -and (Test-Path -LiteralPath $startupLnk)) {
-        Remove-Item -LiteralPath $startupLnk -Force -ErrorAction SilentlyContinue
-    }
-} elseif ($Action -eq "unbind") {
-    if (Test-Path -LiteralPath $startMenuLnk) {
-        Remove-Item -LiteralPath $startMenuLnk -Force -ErrorAction SilentlyContinue
-    }
-    if ($RemoveDesktop -and (Test-Path -LiteralPath $desktopLnk)) {
-        Remove-Item -LiteralPath $desktopLnk -Force -ErrorAction SilentlyContinue
-    }
-    if ($AutoStartMode -eq "disable" -and (Test-Path -LiteralPath $startupLnk)) {
-        Remove-Item -LiteralPath $startupLnk -Force -ErrorAction SilentlyContinue
-    }
-}
 
-$bound = Test-Path -LiteralPath $startMenuLnk
-$detectedHotkey = ""
-if ($bound) {
-    try {
-        $ws = New-Object -ComObject WScript.Shell
-        $sc = $ws.CreateShortcut($startMenuLnk)
-        $detectedHotkey = Normalize-Hotkey $sc.Hotkey
-    } catch { }
-}
-$hasDesktop = Test-Path -LiteralPath $desktopLnk
-$hasAutoStart = Test-Path -LiteralPath $startupLnk
+    $bound = Test-Path -LiteralPath $startMenuLnk
+    $detectedHotkey = ""
+    if ($bound) {
+        try {
+            $ws = New-Object -ComObject WScript.Shell
+            $sc = $ws.CreateShortcut($startMenuLnk)
+            $detectedHotkey = Normalize-Hotkey $sc.Hotkey
+        } catch { }
+    }
+    $hasDesktop = Test-Path -LiteralPath $desktopLnk
+    $hasAutoStart = Test-Path -LiteralPath $startupLnk
 
-[PSCustomObject]@{
-    ok = $true
-    bound = [bool]($bound -and $detectedHotkey)
-    hotkey = $detectedHotkey
-    desktopShortcut = $hasDesktop
-    autoStart = $hasAutoStart
-    startMenuPath = $startMenuLnk
-    desktopPath = $desktopLnk
-    startupPath = $startupLnk
-} | ConvertTo-Json -Compress
+    [PSCustomObject]@{
+        ok = $true
+        bound = [bool]($bound -and $detectedHotkey)
+        hotkey = $detectedHotkey
+        desktopShortcut = $hasDesktop
+        autoStart = $hasAutoStart
+        startMenuPath = $startMenuLnk
+        desktopPath = $desktopLnk
+        startupPath = $startupLnk
+    } | ConvertTo-Json -Compress
+} catch {
+    [PSCustomObject]@{
+        ok = $false
+        error = $_.Exception.Message
+    } | ConvertTo-Json -Compress
+    exit 0
+}

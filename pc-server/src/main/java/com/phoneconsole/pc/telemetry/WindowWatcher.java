@@ -28,8 +28,8 @@ public class WindowWatcher {
         return t;
     });
 
-    private String lastProcess = "";
-    private String lastPageId = "";
+    private volatile String lastProcess = "";
+    private volatile String lastPageId = "";
 
     public WindowWatcher(AppConfig config, ControlWebSocketServer server) {
         this.config = config;
@@ -37,10 +37,19 @@ public class WindowWatcher {
         this.supported = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
 
-    /** 配置热重载：绑定关系与默认页面可能已变化 */
+    /** 配置热重载：绑定关系与默认页面可能已变化，重置缓存以便立即重新匹配当前前台窗口 */
     public void setConfig(AppConfig config) {
         if (config != null) {
             this.config = config;
+            this.lastProcess = "";
+            this.lastPageId = "";
+        }
+    }
+
+    /** 记录手机端主动切换后的当前页面，避免后续切窗误判跳过 */
+    public void syncCurrentPage(String pageId) {
+        if (pageId != null && !pageId.isBlank()) {
+            this.lastPageId = pageId;
         }
     }
 

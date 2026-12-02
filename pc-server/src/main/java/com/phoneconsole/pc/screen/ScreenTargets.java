@@ -20,12 +20,23 @@ public final class ScreenTargets {
     }
 
     private final Object lock = new Object();
+    private final boolean fixedTargets;
     private List<Target> targets = new ArrayList<>();
     private long lastRefresh;
 
+    public ScreenTargets() {
+        this.fixedTargets = false;
+    }
+
+    ScreenTargets(List<Target> presetTargets) {
+        this.fixedTargets = true;
+        this.targets = presetTargets == null ? List.of() : new ArrayList<>(presetTargets);
+        this.lastRefresh = System.currentTimeMillis();
+    }
+
     public List<Target> list() {
         synchronized (lock) {
-            if (System.currentTimeMillis() - lastRefresh > 10_000) {
+            if (!fixedTargets && System.currentTimeMillis() - lastRefresh > 10_000) {
                 refreshLocked();
             }
             return new ArrayList<>(targets);
@@ -35,7 +46,7 @@ public final class ScreenTargets {
     /** 按序号取显示器；序号不存在（比如上次使用了两块屏、这次只接了一块）时返回 null */
     public Target get(int id) {
         synchronized (lock) {
-            if (targets.isEmpty() || System.currentTimeMillis() - lastRefresh > 10_000) {
+            if (!fixedTargets && (targets.isEmpty() || System.currentTimeMillis() - lastRefresh > 10_000)) {
                 refreshLocked();
             }
             for (Target target : targets) {

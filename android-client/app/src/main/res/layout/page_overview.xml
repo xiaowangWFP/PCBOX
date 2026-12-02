@@ -362,10 +362,12 @@
 
                 <TextView
                     android:id="@+id/tvVolumeValue"
-                    android:layout_width="42dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
                     android:gravity="end"
+                    android:maxLines="1"
+                    android:minWidth="46dp"
                     android:text="--%"
                     android:textSize="12.5sp"
                     android:textStyle="bold" />

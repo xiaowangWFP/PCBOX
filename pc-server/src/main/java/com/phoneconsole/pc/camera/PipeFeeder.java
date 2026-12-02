@@ -1,5 +1,6 @@
 package com.phoneconsole.pc.camera;
 
+import com.phoneconsole.pc.runtime.AppPaths;
 import com.sun.jna.Library;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
@@ -8,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -66,25 +66,26 @@ public final class PipeFeeder {
     }
 
     private static Path resolveDllPath() {
-        for (Path p : List.of(
-                Path.of("native\\pipe_feeder.dll"),
-                Path.of("pc-server\\native\\pipe_feeder.dll"),
-                Path.of("drivers\\softcam\\pipe_feeder.dll"),
-                Path.of("..\\drivers\\softcam\\pipe_feeder.dll"))) {
-            if (Files.isRegularFile(p)) {
-                return p.toAbsolutePath().normalize();
-            }
-        }
-        return null;
+        return AppPaths.resolveExistingFile(
+                "native\\pipe_feeder.dll",
+                "pc-server\\native\\pipe_feeder.dll",
+                "drivers\\softcam\\pipe_feeder.dll",
+                "..\\drivers\\softcam\\pipe_feeder.dll");
     }
 
-    public boolean start(List<String> cmdArgs, int width, int height, long softcamPeer, String softcamDllPath) {
+    public synchronized boolean start(List<String> cmdArgs, int width, int height, long softcamPeer, String softcamDllPath) {
         stop();
+        if (width < 4 || width > 3840 || height < 4 || height > 2160) {
+            return false;
+        }
         Api nativeApi = ensureLoaded();
         if (nativeApi == null || softcamPeer == 0 || softcamDllPath == null || softcamDllPath.isBlank()) {
             return false;
         }
         String cmdLine = buildWindowsCommandLine(cmdArgs);
+        if (cmdLine.isBlank()) {
+            return false;
+        }
         Pointer h = nativeApi.feeder_start(
                 new WString(cmdLine),
                 width,
@@ -99,7 +100,7 @@ public final class PipeFeeder {
         return true;
     }
 
-    public boolean isRunning() {
+    public synchronized boolean isRunning() {
         Pointer h = session;
         Api nativeApi = api;
         if (h == null || nativeApi == null) {
@@ -108,7 +109,7 @@ public final class PipeFeeder {
         return nativeApi.feeder_is_running(h) != 0;
     }
 
-    public long pollNewFrames() {
+    public synchronized long pollNewFrames() {
         Pointer h = session;
         Api nativeApi = api;
         if (h == null || nativeApi == null) {
@@ -120,7 +121,7 @@ public final class PipeFeeder {
         return delta;
     }
 
-    public double fps() {
+    public synchronized double fps() {
         Pointer h = session;
         Api nativeApi = api;
         if (h == null || nativeApi == null) {
@@ -129,7 +130,7 @@ public final class PipeFeeder {
         return nativeApi.feeder_get_fps(h);
     }
 
-    public String lastError() {
+    public synchronized String lastError() {
         Pointer h = session;
         Api nativeApi = api;
         if (h == null || nativeApi == null) {
@@ -140,7 +141,7 @@ public final class PipeFeeder {
         return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8).trim() : "";
     }
 
-    public void stop() {
+    public synchronized void stop() {
         Pointer h = session;
         session = null;
         lastFrames = 0L;

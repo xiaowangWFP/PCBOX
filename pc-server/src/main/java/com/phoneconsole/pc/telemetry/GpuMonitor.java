@@ -25,6 +25,7 @@ public class GpuMonitor {
 
     private static final int PDH_FMT_DOUBLE = 0x00000200;
     private static final int PDH_MORE_DATA = (int) 0x800007D2L;
+    private static final int MAX_PDH_BUFFER_RETRIES = 3;
     private static final String COUNTER_PATH = "\\GPU Engine(*)\\Utilization Percentage";
     /** 每个进程的专用显存占用（字节），逐进程求和即为已用显存 */
     private static final String MEMORY_COUNTER_PATH = "\\GPU Process Memory(*)\\Dedicated Usage";
@@ -33,11 +34,13 @@ public class GpuMonitor {
     private Pointer counter;
     private boolean primed;
     private boolean warned;
+    private int engineErrors;
 
     private Pointer memQuery;
     private Pointer memCounter;
     private boolean memPrimed;
     private boolean memWarned;
+    private int memErrors;
 
     public GpuMonitor() {
         init();
@@ -116,27 +119,16 @@ public class GpuMonitor {
             return -1;
         }
         try {
-            int status = Pdh.INSTANCE.PdhCollectQueryData(query);
-            if (status != 0) {
+            Item[] items = collectCounterArray(query, counter);
+            if (items == null) {
+                if (++engineErrors >= 5) {
+                    engineErrors = 0;
+                    closeEngine();
+                    initEngineCounter();
+                }
                 return -1;
             }
-            IntByReference sizeRef = new IntByReference();
-            IntByReference countRef = new IntByReference();
-            Pdh.INSTANCE.PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, sizeRef, countRef, null);
-            if (sizeRef.getValue() <= 0) {
-                return -1;
-            }
-            Memory buffer = new Memory(sizeRef.getValue());
-            status = Pdh.INSTANCE.PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, sizeRef, countRef, buffer);
-            if (status != 0 && status != PDH_MORE_DATA) {
-                return -1;
-            }
-            int count = countRef.getValue();
-            if (count <= 0) {
-                return 0;
-            }
-            Item first = new Item(buffer);
-            Item[] items = (Item[]) first.toArray(count);
+            engineErrors = 0;
             double max = 0;
             for (Item item : items) {
                 if (item.FmtValue.CStatus != 0) {
@@ -164,27 +156,16 @@ public class GpuMonitor {
             return -1;
         }
         try {
-            int status = Pdh.INSTANCE.PdhCollectQueryData(memQuery);
-            if (status != 0) {
+            Item[] items = collectCounterArray(memQuery, memCounter);
+            if (items == null) {
+                if (++memErrors >= 5) {
+                    memErrors = 0;
+                    closeMemory();
+                    initMemoryCounter();
+                }
                 return -1;
             }
-            IntByReference sizeRef = new IntByReference();
-            IntByReference countRef = new IntByReference();
-            Pdh.INSTANCE.PdhGetFormattedCounterArrayW(memCounter, PDH_FMT_DOUBLE, sizeRef, countRef, null);
-            if (sizeRef.getValue() <= 0) {
-                return -1;
-            }
-            Memory buffer = new Memory(sizeRef.getValue());
-            status = Pdh.INSTANCE.PdhGetFormattedCounterArrayW(memCounter, PDH_FMT_DOUBLE, sizeRef, countRef, buffer);
-            if (status != 0 && status != PDH_MORE_DATA) {
-                return -1;
-            }
-            int count = countRef.getValue();
-            if (count <= 0) {
-                return 0;
-            }
-            Item first = new Item(buffer);
-            Item[] items = (Item[]) first.toArray(count);
+            memErrors = 0;
             double total = 0;
             for (Item item : items) {
                 if (item.FmtValue.CStatus != 0) {
@@ -203,6 +184,42 @@ public class GpuMonitor {
             }
             return -1;
         }
+    }
+
+    private static Item[] collectCounterArray(Pointer queryPtr, Pointer counterPtr) {
+        if (queryPtr == null || counterPtr == null) {
+            return null;
+        }
+        int status = Pdh.INSTANCE.PdhCollectQueryData(queryPtr);
+        if (status != 0) {
+            return null;
+        }
+        IntByReference sizeRef = new IntByReference();
+        IntByReference countRef = new IntByReference();
+        int sizeStatus = Pdh.INSTANCE.PdhGetFormattedCounterArrayW(counterPtr, PDH_FMT_DOUBLE, sizeRef, countRef, null);
+        if (sizeStatus != 0 && sizeStatus != PDH_MORE_DATA) {
+            return null;
+        }
+        for (int attempt = 0; attempt < MAX_PDH_BUFFER_RETRIES; attempt++) {
+            int bufSize = sizeRef.getValue();
+            if (bufSize <= 0) {
+                return new Item[0];
+            }
+            Memory buffer = new Memory(bufSize);
+            status = Pdh.INSTANCE.PdhGetFormattedCounterArrayW(counterPtr, PDH_FMT_DOUBLE, sizeRef, countRef, buffer);
+            if (status == 0) {
+                int count = countRef.getValue();
+                if (count <= 0) {
+                    return new Item[0];
+                }
+                Item first = new Item(buffer);
+                return (Item[]) first.toArray(count);
+            }
+            if (status != PDH_MORE_DATA) {
+                return null;
+            }
+        }
+        return null;
     }
 
     public synchronized void close() {

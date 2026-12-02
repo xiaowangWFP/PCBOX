@@ -209,6 +209,60 @@ class AdbPortForwarderWirelessTest {
                 "adb connect 失败/超时后应立即 disconnect 清理 offline 僵尸设备");
     }
 
+    @Test
+    void tickRemovesStaleWirelessForwardWhenWiredTakesOverAndAvoidsDuplicateLists() {
+        List<String> commands = new ArrayList<>();
+        Set<String> reverseMapped = ConcurrentHashMap.newKeySet();
+        Set<String> forwardMapped = ConcurrentHashMap.newKeySet();
+        forwardMapped.add("10.26.3.135:33007");
+
+        AdbPortForwarder adb = new AdbPortForwarder(defaultNet(), 8500, 8554, cmd -> {
+            String joined = String.join(" ", cmd);
+            commands.add(joined);
+            if (cmd.length == 3 && "devices".equals(cmd[1])) {
+                return new AdbPortForwarder.Result(0, """
+                        List of devices attached
+                        GYQGVSNJSCJVAYNF       device transport_id:1
+                        10.26.3.135:33007      device transport_id:2
+                        """, false);
+            }
+            if (joined.contains(" reverse --list")) {
+                return new AdbPortForwarder.Result(0,
+                        reverseMapped.contains(cmd[2]) ? "UsbFfs tcp:8500 tcp:8500" : "", false);
+            }
+            if (joined.contains(" reverse tcp:8500 tcp:8500")) {
+                reverseMapped.add(cmd[2]);
+                return new AdbPortForwarder.Result(0, "", false);
+            }
+            if (joined.contains(" forward --list")) {
+                StringBuilder out = new StringBuilder();
+                for (String s : forwardMapped) {
+                    out.append(s).append(" tcp:8554 tcp:8554\n");
+                }
+                return new AdbPortForwarder.Result(0, out.toString(), false);
+            }
+            if (joined.contains(" forward --remove tcp:8554")) {
+                forwardMapped.remove(cmd[2]);
+                return new AdbPortForwarder.Result(0, "", false);
+            }
+            if (joined.contains(" forward tcp:8554 tcp:8554")) {
+                forwardMapped.add(cmd[2]);
+                return new AdbPortForwarder.Result(0, "", false);
+            }
+            return new AdbPortForwarder.Result(0, "", false);
+        });
+
+        adb.tick();
+
+        assertTrue(commands.stream().anyMatch(c -> c.contains("-s 10.26.3.135:33007 forward --remove tcp:8554")),
+                "有线接管 8554 端口前应清理无线设备遗留的正向转发");
+        assertTrue(forwardMapped.contains("GYQGVSNJSCJVAYNF"));
+        assertFalse(forwardMapped.contains("10.26.3.135:33007"));
+
+        long reverseListCalls = commands.stream().filter(c -> c.contains("-s GYQGVSNJSCJVAYNF reverse --list")).count();
+        assertEquals(2, reverseListCalls, "单次 tick 内已建立映射且无新无线连接时只应检查+回读一次，不应重复执行整轮映射");
+    }
+
     private static AppConfig.Network defaultNet() {
         AppConfig.Network net = new AppConfig.Network();
         net.adbExecutable = "adb";
