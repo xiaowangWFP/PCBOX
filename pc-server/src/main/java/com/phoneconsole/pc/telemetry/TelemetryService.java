@@ -155,8 +155,8 @@ public class TelemetryService {
             message.displayHz = current.hz >= 20 ? current.hz : -1;
         }
         FpsMonitor.Sample fpsSample = fpsMonitor.sample();
-        message.fps = fpsSample.fps;
-        message.fpsSource = fpsSample.source;
+        message.fps = FpsMonitor.normalizeFps(fpsSample.fps, fpsSample.source, message.displayHz);
+        message.fpsSource = message.fps >= 0 ? fpsSample.source : "";
         return message;
     }
 

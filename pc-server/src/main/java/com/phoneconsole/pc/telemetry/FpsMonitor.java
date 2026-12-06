@@ -100,6 +100,30 @@ public final class FpsMonitor {
         return new Sample(-1, "");
     }
 
+    /**
+     * 对采集到的原始 FPS 做舍入与刷新率合理化处理：
+     * 1. desktop（桌面合成）物理上不可能超过显示器刷新率，超限时直接钳位到 displayHz；
+     * 2. foreground（前台应用）在略微超过刷新率的抖动区间内（如 VSync 窗口边缘 +1~3 FPS）吸附到 displayHz，
+     *    同时保留真实无锁帧游戏的高帧率（如 300+ FPS）。
+     */
+    public static double normalizeFps(double rawFps, String source, double displayHz) {
+        if (!Double.isFinite(rawFps) || rawFps < 0.0) {
+            return -1.0;
+        }
+        double fps = Math.round(rawFps * 10.0) / 10.0;
+        if (displayHz > 0.0) {
+            if ("foreground".equals(source) || "app".equals(source)) {
+                double jitterMargin = Math.max(2.0, displayHz * 0.015);
+                if (fps > displayHz && fps <= displayHz + jitterMargin) {
+                    fps = displayHz;
+                }
+            } else if (fps > displayHz) {
+                fps = displayHz;
+            }
+        }
+        return fps;
+    }
+
     public synchronized void stop() {
         if (!started || api == null) {
             return;
