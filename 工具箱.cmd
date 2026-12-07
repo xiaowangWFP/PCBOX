@@ -10,6 +10,17 @@ set "AND=%ROOT%\android-client"
 set "SRV=%ROOT%\pc-server"
 set "DRV=%ROOT%\drivers"
 
+rem Windows 保留端口（Hyper-V / WSL / Docker）可能占用 adb 默认端口 5037，导致 USB 端口转发（adb reverse）失效
+set "ADB_BIN=%ROOT%\deps\platform-tools\adb.exe"
+if not exist "!ADB_BIN!" set "ADB_BIN=%ADB%"
+if not exist "!ADB_BIN!" set "ADB_BIN=adb"
+set "ADB_PORT="
+"!ADB_BIN!" -P 5037 start-server >nul 2>&1 && set "ADB_PORT=5037"
+if not defined ADB_PORT ( "!ADB_BIN!" -P 20000 start-server >nul 2>&1 && set "ADB_PORT=20000" )
+if not defined ADB_PORT ( "!ADB_BIN!" -P 20001 start-server >nul 2>&1 && set "ADB_PORT=20001" )
+if not defined ADB_PORT ( "!ADB_BIN!" -P 20002 start-server >nul 2>&1 && set "ADB_PORT=20002" )
+if defined ADB_PORT if not "!ADB_PORT!"=="5037" set "ANDROID_ADB_SERVER_PORT=!ADB_PORT!"
+
 :MENU
 cls
 echo.

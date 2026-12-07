@@ -107,6 +107,33 @@ if ($extraPaths.Count -gt 0) {
     $env:PATH = ($extraPaths -join ";") + ";" + $env:PATH
 }
 
+# Windows 保留端口（Hyper-V / WSL / Docker）可能占用 adb 默认端口 5037，自动换用可用端口，避免 adb reverse 失效
+function Get-UsableAdbPort {
+    $adb = Join-Path $rootDir "platform-tools\adb.exe"
+    if (-not (Test-Path -LiteralPath $adb)) {
+        $cmd = Get-Command "adb" -ErrorAction SilentlyContinue
+        if (-not $cmd) { return 0 }
+        $adb = $cmd.Source
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        foreach ($p in 5037, 20000, 20001, 20002) {
+            & $adb -P $p start-server 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { return $p }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return 0
+}
+
+$adbPort = Get-UsableAdbPort
+if ($adbPort -gt 0 -and $adbPort -ne 5037) {
+    $env:ANDROID_ADB_SERVER_PORT = [string]$adbPort
+}
+
 # 若 jar 尚未打包则自动打包
 $jarPath = Join-Path $srvDir "target\phone-console-pc.jar"
 if (-not (Test-Path -LiteralPath $jarPath)) {

@@ -51,6 +51,18 @@ if exist "%DEPS%\ffmpeg\bin\ffmpeg.exe" set "PATH=%DEPS%\ffmpeg\bin;%PATH%"
 if exist "%DEPS%\jre\bin\java.exe" set "PATH=%DEPS%\jre\bin;%PATH%"
 echo.
 
+rem Hyper-V / WSL / Docker 常把 5037 划入 Windows 保留端口段，导致 adb 服务无法启动、adb reverse 失效（手机端连不上 8500）
+set "PC_ADB_PORT="
+adb -P 5037 start-server >nul 2>&1 && set "PC_ADB_PORT=5037"
+if not defined PC_ADB_PORT ( adb -P 20000 start-server >nul 2>&1 && set "PC_ADB_PORT=20000" )
+if not defined PC_ADB_PORT ( adb -P 20001 start-server >nul 2>&1 && set "PC_ADB_PORT=20001" )
+if not defined PC_ADB_PORT ( adb -P 20002 start-server >nul 2>&1 && set "PC_ADB_PORT=20002" )
+if defined PC_ADB_PORT if not "%PC_ADB_PORT%"=="5037" (
+    set "ANDROID_ADB_SERVER_PORT=%PC_ADB_PORT%"
+    echo   提示：adb 默认端口 5037 被系统保留，本次改用 %PC_ADB_PORT% 以保证 USB 端口转发可用。
+)
+echo.
+
 echo [3/4] 检查 jar...
 if not exist "target\phone-console-pc.jar" (
     echo   未找到 jar，正在打包...
